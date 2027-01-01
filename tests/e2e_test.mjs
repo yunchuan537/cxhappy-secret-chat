@@ -66,7 +66,7 @@ function staticServer() {
     '.svg':'image/svg+xml', '.json':'application/json', '.webmanifest':'application/manifest+json' };
   const s = http.createServer((req, res) => {
     let p = decodeURIComponent(req.url.split('?')[0]);
-    if (/^\/cxhappy\/?$/i.test(p)) p = '/index.html'; // 与 web/server.mjs 一致：隐藏路径打开创始人后台
+    if (/^\/cxhappy\/?$/i.test(p)) p = '/index.html'; // 与 web/server.mjs 一致：隐藏路径打开创始者后台
     if (p === '/') p = '/index.html';
     const full = path.resolve(WEB_ROOT, '.' + p);
     if (!full.startsWith(WEB_ROOT) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); res.end('404'); return; }
@@ -176,7 +176,7 @@ async function main() {
   wd.unref?.();
   console.log('=== 创想.密聊 端到端验收 ===');
   mark('启动双网关 + 静态服务');
-  const GATEWAY_BIN = process.env.GATEWAY_BIN || path.join(ROOT, 'gateway', process.platform === 'win32' ? 'cxk-gateway.exe' : 'cxk-gateway');
+  const GATEWAY_BIN = process.env.GATEWAY_BIN || path.join(ROOT, 'gateway', process.platform === 'win32' ? 'cxhappy-gateway.exe' : 'cxhappy-gateway');
   if (!fs.existsSync(GATEWAY_BIN)) throw new Error('未找到 Go 网关二进制：' + GATEWAY_BIN + '，请先执行 gateway/build.bat（或 go build）');
   spawnProc(GATEWAY_BIN, [], { PORT: String(GW1), HOST: '127.0.0.1', NAME: 'gw1', PEERS: `ws://127.0.0.1:${GW2}` });
   const gw2Proc = spawnProc(GATEWAY_BIN, [], { PORT: String(GW2), HOST: '127.0.0.1', NAME: 'gw2', PEERS: `ws://127.0.0.1:${GW1}` });
@@ -677,14 +677,14 @@ async function main() {
     (await I.evaluate('document.getElementById("net-warning").classList.contains("hidden")')) &&
     (await I.evaluate('document.getElementById("badge-net").textContent')).includes('主用'));
 
-  // 创世人隐藏入口 /cxhappy 与后台统计
-  mark('创世人后台 K');
+  // 创始者隐藏入口 /cxhappy 与后台统计
+  mark('创始者后台 K');
   const CDP11 = 19234;
   const FOUNDER_URL = `http://127.0.0.1:${WEB}/cxhappy?gw=ws://127.0.0.1:${GW1}&gw=ws://127.0.0.1:${GW2}&test=1`;
   launchChrome(CDP11, path.join(tempDir, 'k'), [GW1, GW2]);
   const K = await cdp(CDP11);
   await ready(K);
-  check('公开启动页不展示创始人入口',
+  check('公开启动页不展示创始者入口',
     await K.evaluate('!document.getElementById("btn-founder-entry") && !document.getElementById("modal-founder") && !document.getElementById("view-founder") || document.getElementById("view-founder").classList.contains("hidden")'));
   await K.evaluate('document.getElementById("btn-create-id").click()');
   await waitUntil(K, '!document.getElementById("view-main").classList.contains("hidden")', 'K ready');
@@ -694,20 +694,20 @@ async function main() {
   await waitUntil(K, '!document.getElementById("view-destroyed").classList.contains("hidden")', 'K destroyed');
   await K.evaluate('document.getElementById("btn-new-identity").click()');
   await waitUntil(K, '!document.getElementById("view-setup").classList.contains("hidden")', 'K setup');
-  check('销毁重开后的启动页同样不展示创始人入口', await K.evaluate('!document.getElementById("btn-founder-entry")'));
-  // 通过隐藏地址 /cxhappy 打开创始人后台（公开界面无任何入口）
+  check('销毁重开后的启动页同样不展示创始者入口', await K.evaluate('!document.getElementById("btn-founder-entry")'));
+  // 通过隐藏地址 /cxhappy 打开创始者后台（公开界面无任何入口）
   await K.send('Page.navigate', { url: FOUNDER_URL });
   await sleep(400);
   await ready(K);
   await waitUntil(K, '!document.getElementById("view-founder").classList.contains("hidden")', 'founder gate');
-  check('隐藏地址 /cxhappy 打开创始人后台口令页',
+  check('隐藏地址 /cxhappy 打开创始者后台口令页',
     await K.evaluate('!document.getElementById("view-founder").classList.contains("hidden") && !!document.getElementById("founder-pass") && !!document.getElementById("btn-founder-create")'));
   await K.evaluate('document.getElementById("founder-pass").value="wrong-pass"; document.getElementById("btn-founder-create").click()');
   await waitUntil(K, 'document.getElementById("founder-msg").textContent.includes("不正确")', 'wrong pass rejected', 15);
   check('创世口令错误被拒绝', true);
   await K.evaluate(`document.getElementById("founder-pass").value=${JSON.stringify(FOUNDER_PASS)}; document.getElementById("btn-founder-create").click()`);
   await waitUntil(K, '!document.getElementById("view-admin").classList.contains("hidden") && document.getElementById("stat-users").textContent !== "--"', 'admin view', 80);
-  check('创始人固定 ID 00000000 且口令正确后直接进入后台统计',
+  check('创始者固定 ID 00000000 且口令正确后直接进入后台统计',
     await K.evaluate('document.getElementById("me-id").textContent === "00000000" && document.getElementById("view-founder").classList.contains("hidden")'));
   if (process.env.SHOT) {
     const adm = await K.send('Page.captureScreenshot', { format: 'png' });
@@ -777,21 +777,21 @@ async function main() {
     `上限与原因均展示，原因 ${gwLimitModal.reason.length} 字`);
   await P.evaluate('document.querySelector("#modal-limit-warn .modal-close").click()');
 
-  // ===== 创始人经隐藏地址重新进入后台，配置网关上限并同步至互联网关 =====
-  mark('创世人改上限并同步');
+  // ===== 创始者经隐藏地址重新进入后台，配置网关上限并同步至互联网关 =====
+  mark('创始者改上限并同步');
   await K.send('Page.navigate', { url: FOUNDER_URL });
   await sleep(400);
   await ready(K);
   await waitUntil(K, '!document.getElementById("view-admin").classList.contains("hidden") && document.getElementById("stat-users").textContent !== "--"', 'K founder console reenter', 80);
   await sleep(400);
   const founderCfgView = await K.evaluate('({shown:!document.getElementById("gw-founder-config").classList.contains("hidden"), info:document.getElementById("admin-gw-config").textContent, meInfo:document.getElementById("gw-limit-info").textContent})');
-  check('创始人口令进入后台可见网关附件上限配置与原因说明', founderCfgView.shown && founderCfgView.info.includes(defaultReason) && founderCfgView.meInfo.includes(defaultReason));
+  check('创始者口令进入后台可见网关附件上限配置与原因说明', founderCfgView.shown && founderCfgView.info.includes(defaultReason) && founderCfgView.meInfo.includes(defaultReason));
   await K.evaluate(`document.getElementById('gw-max-mb').value='30'; document.getElementById('btn-save-gw-config').click(); document.getElementById('gw-pass-input').value=${JSON.stringify(FOUNDER_PASS)}; document.getElementById('btn-gw-pass-ok').click()`);
   await waitUntil(K, 'document.getElementById("gw-limit-info").textContent.includes("30 MB")', 'config saved', 60);
   await sleep(800);
   const cfg1 = await fetchT(`http://127.0.0.1:${GW1}/stats`).then(r => r.json());
   const cfg2 = await fetchT(`http://127.0.0.1:${GW2}/stats`).then(r => r.json());
-  check('创世人修改上限与原因说明同步到全部互联网关',
+  check('创始者修改上限与原因说明同步到全部互联网关',
     cfg1.maxFileMB === 30 && cfg2.maxFileMB === 30 && cfg1.limitReason === cfg2.limitReason && cfg1.limitReason.includes(defaultReason),
     `gw1=${cfg1.maxFileMB}MB, gw2=${cfg2.maxFileMB}MB`);
   closeClient(K, CDP11);

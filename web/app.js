@@ -59,7 +59,7 @@
     return verifyFounderHash(pass);
   }
 
-  // 创始人入口不展示在公开页面，只能通过隐藏地址 /cxhappy（或 #cxhappy）进入
+  // 创始者入口不展示在公开页面，只能通过隐藏地址 /cxhappy（或 #cxhappy）进入
   const FOUNDER_ROUTE = (() => {
     const p = location.pathname.replace(/\/+$/, '');
     return /^\/cxhappy$/i.test(p) || location.hash.toLowerCase() === '#cxhappy' ||
@@ -128,6 +128,24 @@
     t.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+
+  // 复制文本：优先 navigator.clipboard；http 非安全上下文（公网 IP 访问）没有该 API，
+  // 自动退回隐藏 textarea + execCommand('copy')，不再出现「复制失败，请手动」。
+  async function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.focus(); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) throw new Error('copy failed');
   }
   function showView(name) {
     for (const v of ['setup', 'unlock', 'destroyed', 'main', 'admin', 'founder']) {
@@ -218,7 +236,7 @@
         $('founder-pass').value = '';
         $('founder-msg').textContent = '';
       }
-      toast(founder ? '创世人身份已生成：' + FOUNDER_ID : '身份已生成：' + rec.id);
+      toast(founder ? '创始者身份已生成：' + FOUNDER_ID : '身份已生成：' + rec.id);
       btn.disabled = false; btn.textContent = label;
       await boot();
     } catch (e) {
@@ -247,7 +265,7 @@
     S.founderGuest = false;
 
     if (FOUNDER_ROUTE) {
-      // 创始人后台仅通过隐藏路径 /cxhappy 打开；口令校验在页面内完成（网关写配置另有服务端口令校验）
+      // 创始者后台仅通过隐藏路径 /cxhappy 打开；口令校验在页面内完成（网关写配置另有服务端口令校验）
       if (isFounderIdent(ident)) {
         S.ident = ident;
         S.founderUnlocked = true;
@@ -1594,14 +1612,7 @@
   async function copyPlain(plain, rec) {
     try {
       if (plain.kind === 'text') {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(plain.text);
-        } else {
-          const ta = el('textarea'); ta.value = plain.text;
-          ta.style.position = 'fixed'; ta.style.opacity = '0';
-          document.body.append(ta); ta.select();
-          document.execCommand('copy'); ta.remove();
-        }
+        await copyText(plain.text);
       } else {
         if (!navigator.clipboard || typeof ClipboardItem === 'undefined') throw new Error('unsupported');
         const f = buildPlainFile(plain, rec);
@@ -1988,7 +1999,7 @@
 
   async function copyMyId() {
     if (!S.ident) return;
-    try { await navigator.clipboard.writeText(S.ident.id); toast('我的 ID 已复制：' + S.ident.id); }
+    try { await copyText(S.ident.id); toast('我的 ID 已复制：' + S.ident.id); }
     catch (_) { toast('我的 ID：' + S.ident.id); }
   }
 
@@ -2079,7 +2090,7 @@
     if (info) info.textContent = text;
     const admin = $('admin-gw-config');
     if (admin) admin.textContent = text;
-    // 启动者配置面板只在隐藏路径 /cxhappy 且口令校验通过后显示，公开界面上不出现创始人入口
+    // 启动者配置面板只在隐藏路径 /cxhappy 且口令校验通过后显示，公开界面上不出现创始者入口
     const isFounder = FOUNDER_ROUTE && S.founderUnlocked;
     const editor = $('gw-founder-config');
     if (editor) editor.classList.toggle('hidden', !isFounder);
@@ -2246,7 +2257,7 @@
 
   function openAdmin() {
     const allowed = (S.ident && isFounderIdent(S.ident)) || (FOUNDER_ROUTE && S.founderUnlocked);
-    if (!allowed) { toast('仅创世人可查看后台统计'); return; }
+    if (!allowed) { toast('仅创始者可查看后台统计'); return; }
     $('btn-admin-back').textContent = S.founderGuest ? '返回应用首页' : '返回应用';
     showView('admin');
     renderGatewayLimit();
@@ -2503,7 +2514,7 @@
       $('founder-msg').textContent = '';
       const ident = await DB.getKV('identity');
       if (!ident) {
-        // 干净浏览器：生成固定创世人身份 00000000，并直接进入后台
+        // 干净浏览器：生成固定创始者身份 00000000，并直接进入后台
         await createIdentity(true);
         return;
       }
@@ -2568,7 +2579,7 @@
     $('btn-help').onclick = () => modal('modal-help', true);
     $('btn-help-copy').onclick = async () => {
       const mail = '904053220@qq.com';
-      try { await navigator.clipboard.writeText(mail); toast('已复制：' + mail); }
+      try { await copyText(mail); toast('已复制：' + mail); }
       catch (e) { toast('复制失败，请手动记录：' + mail); }
     };
     document.querySelectorAll('.modal-close').forEach(b => {
@@ -2625,7 +2636,7 @@
       } catch (e) { $('add-msg').textContent = e.message; }
     };
     $('btn-qr-copy').onclick = async () => {
-      await navigator.clipboard.writeText($('qr-code-text').value);
+      await copyText($('qr-code-text').value);
       toast('邀请码已复制');
     };
 
@@ -2696,7 +2707,7 @@
     $('hdr-copy-id').onclick = copyMyId;
     $('empty-copy-id').onclick = copyMyId;
     $('btn-copy-id').onclick = copyMyId;
-    $('btn-copy-code').onclick = async () => { await navigator.clipboard.writeText(inviteCode()); toast('邀请码已复制'); };
+    $('btn-copy-code').onclick = async () => { await copyText(inviteCode()); toast('邀请码已复制'); };
     $('btn-set-pwd').onclick = setPassword;
     $('btn-pwd-confirm').onclick = confirmSetPassword;
     $('btn-advice-set').onclick = () => {

@@ -5,8 +5,8 @@ app/android/
 app/.gradle/
 
 # Go 编译产物
-gateway/cxk-gateway
-gateway/cxk-gateway.exe
+gateway/cxhappy-gateway
+gateway/cxhappy-gateway.exe
 gateway/*.test
 gateway/*.out
 

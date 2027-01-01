@@ -4,7 +4,7 @@
 # 可通过环境变量覆盖：HOST、PUBLIC_HOST、WEB_PORT、GW1_PORT、GW2_PORT
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-BIN="$ROOT/gateway/cxk-gateway"
+BIN="$ROOT/gateway/cxhappy-gateway"
 
 HOST="${HOST:-0.0.0.0}"
 PUBLIC_HOST="${PUBLIC_HOST:-183.129.231.254}"
@@ -14,7 +14,7 @@ GW2_PORT="${GW2_PORT:-38603}"
 
 if [ ! -x "$BIN" ]; then
   echo "[1/3] 编译 Go 网关 ..."
-  (cd "$ROOT/gateway" && go build -o cxk-gateway .)
+  (cd "$ROOT/gateway" && go build -o cxhappy-gateway .)
 fi
 
 echo "[2/3] 启动转发网关 $GW1_PORT / $GW2_PORT（仅内存转发，零落盘）..."
