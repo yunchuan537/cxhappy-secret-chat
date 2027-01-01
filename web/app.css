@@ -239,7 +239,8 @@
 
 /* ============ 我的 ============ */
 .me-view { height: 100%; overflow-y: auto; padding: 16px; }
-.me-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; max-width: 1000px; }
+.me-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; max-width: 1000px; align-items: start; align-content: start; }
+.me-grid .cxk-card { height: fit-content; }
 .id-card { border-color: var(--cxk-line-strong); box-shadow: var(--cxk-shadow-gold); }
 .id-hero { background: var(--cxk-ink-0); border: 1px dashed var(--cxk-line-strong); border-radius: var(--cxk-radius-s); padding: 14px; text-align: center; margin-bottom: 12px; }
 .id-label { font-size: 11px; color: var(--cxk-text-muted); letter-spacing: .12em; }
