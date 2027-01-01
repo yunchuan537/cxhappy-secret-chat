@@ -756,7 +756,7 @@ async function main() {
   // ===== 启动者网关配置：默认上限与默认原因说明 =====
   mark('启动者默认配置校验');
   const cfg0 = await fetchT(`http://127.0.0.1:${GW1}/config`).then(r => r.json());
-  const defaultReason = '由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关';
+  const defaultReason = '作者资金有限，公开网关难以承载大规模流量。若本项目对您有帮助，欢迎打赏支持，支付宝账号：904053220@qq.com';
   check('启动者网关默认上限与原因说明',
     cfg0.maxFileMB === 20 && cfg0.maxClientMB === 200 && cfg0.limitReason.includes(defaultReason),
     `maxFileMB=${cfg0.maxFileMB}, 原因长度=${cfg0.limitReason.length}`);

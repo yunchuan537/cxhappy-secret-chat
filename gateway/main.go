@@ -47,7 +47,7 @@ import (
 )
 
 // 默认原因说明（启动者可通过 LIMIT_REASON 或创世人后台在线修改）
-const defaultLimitReason = "由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关，私有网关仅限内部沟通，如果能够开放出去给世界使用，则表示莫大欢迎，宣扬我为人人、人人为我的，共建、共享开源精神"
+const defaultLimitReason = "作者资金有限，公开网关难以承载大规模流量。若本项目对您有帮助，欢迎打赏支持，支付宝账号：904053220@qq.com；或将服务私有化部署，自建网关。私有网关默认仅供内部使用，若您愿意将其开放给更多人，我们致以诚挚的欢迎与感谢——「我为人人，人人为我」，共建、共享，这正是开源的精神所在。"
 
 // 创世口令的加盐 PBKDF2-SHA256 哈希（口令明文不落代码；可用 ADMIN_PASS 或 ADMIN_PASS_HASH 覆盖）
 const defaultAdminPassHash = "pbkdf2$sha256$210000$hYt0mHfW+7xpFoeN6+093w==$IdXrMBtazuD+nsvD6WO24mV03KuZynWt1mZ5p1cWGCY="

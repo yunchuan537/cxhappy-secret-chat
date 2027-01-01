@@ -14,7 +14,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = process.env.GATEWAY_BIN || path.join(ROOT, 'gateway', process.platform === 'win32' ? 'cxk-gateway.exe' : 'cxk-gateway');
 const GW1 = 28090, GW2 = 28091;
 // 创世口令不在仓库里保存明文：优先取环境变量 CXK_FOUNDER_PASS，缺省为内置测试口令的 Base64
-const FOUNDER_PASS = process.env.CXK_FOUNDER_PASS || Buffer.from('Q1hLMjAyNw==', 'base64').toString('utf8');
+const FOUNDER_PASS = process.env.CXK_FOUNDER_PASS || Buffer.from('bWVsb3ZlaGVmZWludW1iZXIx', 'base64').toString('utf8');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const procs = [];
 const results = [];
