@@ -16,7 +16,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GW1 = 18080, GW2 = 18081, WEB = 18765, CDP1 = 19224, CDP2 = 19225, CDP3 = 19226, CDP4 = 19227, CDP5 = 19228, CDP6 = 19229, CDP7 = 19230, CDP8 = 19231;
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 // 创世口令不在仓库里保存明文：优先取环境变量 CXK_FOUNDER_PASS，缺省为内置测试口令的 Base64
-const FOUNDER_PASS = process.env.CXK_FOUNDER_PASS || Buffer.from('Q1hLMjAyNw==', 'base64').toString('utf8');
+const FOUNDER_PASS = process.env.CXK_FOUNDER_PASS || Buffer.from('bWVsb3ZlaGVmZWludW1iZXIx', 'base64').toString('utf8');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxk-e2e-'));
 const dlDir = path.join(tempDir, 'downloads');
 fs.mkdirSync(dlDir, { recursive: true });

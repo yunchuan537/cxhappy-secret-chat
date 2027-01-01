@@ -13,7 +13,7 @@
   const FOUNDER_ID = '00000000';
   // 创世口令不保存明文：仅保存加盐 PBKDF2-SHA256 哈希（pbkdf2$sha256$迭代$盐$哈希）。
   // 校验时先请求网关做权威判断（服务端持有 ADMIN_PASS / 哈希），全部网关不可达时才回退到本地哈希比对。
-  const FOUNDER_PASS_HASH = 'pbkdf2$sha256$210000$KgqOfBt8+ViFJOpObYkfwg==$6OjlFxo7T61SoVGdF2zG/PBz3hKvdqH+Lq5L9bfp1Fo=';
+  const FOUNDER_PASS_HASH = 'pbkdf2$sha256$210000$hYt0mHfW+7xpFoeN6+093w==$IdXrMBtazuD+nsvD6WO24mV03KuZynWt1mZ5p1cWGCY=';
   function ctEqual(a, b) {
     if (!a || !b || a.length !== b.length) return false;
     let diff = 0;

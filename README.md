@@ -352,7 +352,7 @@ cxk/
 
 ## 十一、开源与共建
 
-- 仓库：<https://github.com/yunchuan537/cxk-secret-chat>
+- 仓库：<https://github.com/yunchuan537/cxhappy-secret-chat>
 - 欢迎 Issue / PR：新的网关实现、更多平台打包（iOS/桌面）、隐私审计、文案与体验打磨都受欢迎。
 - 更欢迎你**部署一个自己的网关并把它开放出来**——把这行 `PEERS` 接上，就是「我为人人，人人为我」。
 

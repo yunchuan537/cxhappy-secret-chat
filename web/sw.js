@@ -1,5 +1,5 @@
 /* 创想happy · 离线缓存（不缓存任何用户数据，仅缓存静态程序文件） */
-const CACHE = 'cxk-secret-chat-static-v6';
+const CACHE = 'cxhappy-secret-chat-static-v7';
 const ASSETS = [
   './', './index.html', './app.css', './crypto.js', './store.js', './net.js', './crypto-fallback.js', './app.js',
   './icon.svg', './manifest.webmanifest', './vendor/qrcode.js', './vendor/jsQR.js',

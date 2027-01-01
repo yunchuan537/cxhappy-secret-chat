@@ -50,7 +50,7 @@ import (
 const defaultLimitReason = "由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关，私有网关仅限内部沟通，如果能够开放出去给世界使用，则表示莫大欢迎，宣扬我为人人、人人为我的，共建、共享开源精神"
 
 // 创世口令的加盐 PBKDF2-SHA256 哈希（口令明文不落代码；可用 ADMIN_PASS 或 ADMIN_PASS_HASH 覆盖）
-const defaultAdminPassHash = "pbkdf2$sha256$210000$KgqOfBt8+ViFJOpObYkfwg==$6OjlFxo7T61SoVGdF2zG/PBz3hKvdqH+Lq5L9bfp1Fo="
+const defaultAdminPassHash = "pbkdf2$sha256$210000$hYt0mHfW+7xpFoeN6+093w==$IdXrMBtazuD+nsvD6WO24mV03KuZynWt1mZ5p1cWGCY="
 
 // PBKDF2-HMAC-SHA256（RFC 8018），仅用标准库实现以保持 Go 1.22 兼容
 func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
