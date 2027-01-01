@@ -1,0 +1,11 @@
+{
+  "appId": "happy.chuangxiang.secretchat",
+  "appName": "创想.密聊",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

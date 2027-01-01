@@ -1,0 +1,20 @@
+{
+  "name": "cxk-secret-chat-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "创想.密聊 App 版（Capacitor 打包）· 创想happy出品 · 创想快客第 001 款",
+  "scripts": {
+    "build:web": "node build_web.mjs",
+    "cap:add": "npm run build:web && npx cap add android",
+    "cap:sync": "npm run build:web && npx cap sync android",
+    "apk:debug": "npm run cap:sync && cd android && gradlew.bat assembleDebug",
+    "apk:release": "npm run cap:sync && cd android && gradlew.bat assembleRelease"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}

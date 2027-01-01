@@ -1,0 +1,254 @@
+/* ============================================================
+   创想快客 · 统一视觉规范  v1.0
+   主题：真命天子帝王黄（Imperial Yellow）
+   出品：创想happy
+   适用范围：创想快客系列全部 App（每日一款）
+   使用方式：每个 App 引入本文件 + 自身的 app.css
+   ============================================================ */
+
+:root {
+  /* 帝王黄色阶 —— 全系列唯一主色 */
+  --cxk-imperial:        #FFD000;
+  --cxk-imperial-bright: #FFE566;
+  --cxk-imperial-deep:   #D9A400;
+  --cxk-imperial-dark:   #9E7500;
+  --cxk-imperial-glow:   rgba(255, 208, 0, .28);
+
+  /* 玄墨底色 —— 衬托帝王黄 */
+  --cxk-ink-0:  #100D06;
+  --cxk-ink-1:  #191409;
+  --cxk-ink-2:  #231C0D;
+  --cxk-ink-3:  #2F2612;
+  --cxk-ink-4:  #3D3118;
+
+  /* 文字与层次 */
+  --cxk-text:        #FFF6D6;
+  --cxk-text-sub:    #C9B98C;
+  --cxk-text-muted:  #8B7C55;
+  --cxk-on-imperial: #1A1304;
+
+  /* 语义色 */
+  --cxk-ok:      #6BE0A6;
+  --cxk-warn:    #FFB84D;
+  --cxk-danger:  #FF6B5B;
+  --cxk-link:    #FFE066;
+
+  /* 线条与阴影 */
+  --cxk-line:        rgba(255, 208, 0, .22);
+  --cxk-line-strong: rgba(255, 208, 0, .48);
+  --cxk-shadow:      0 10px 32px rgba(0, 0, 0, .45);
+  --cxk-shadow-gold: 0 0 24px rgba(255, 208, 0, .16);
+
+  /* 尺寸与圆角 */
+  --cxk-radius-s: 8px;
+  --cxk-radius-m: 14px;
+  --cxk-radius-l: 20px;
+  --cxk-safe-top: env(safe-area-inset-top, 0px);
+  --cxk-safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* 字体 */
+  --cxk-font: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --cxk-font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--cxk-ink-0);
+  color: var(--cxk-text);
+  font-family: var(--cxk-font);
+  font-size: 15px;
+  line-height: 1.55;
+  overscroll-behavior: none;
+}
+
+/* 帝王黄底纹：极淡云纹网格，全系列统一 */
+.cxk-surface {
+  background-color: var(--cxk-ink-1);
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(255, 208, 0, .07), transparent 42%),
+    radial-gradient(circle at 86% 84%, rgba(255, 208, 0, .05), transparent 40%);
+}
+
+/* 品牌栏：帝王黄渐变 + 玄墨字 */
+.cxk-header {
+  background: linear-gradient(135deg, var(--cxk-imperial-bright) 0%, var(--cxk-imperial) 52%, var(--cxk-imperial-deep) 100%);
+  color: var(--cxk-on-imperial);
+  border-bottom: 2px solid var(--cxk-imperial-deep);
+  box-shadow: 0 4px 20px rgba(255, 208, 0, .18);
+}
+
+.cxk-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 800;
+  letter-spacing: .04em;
+}
+.cxk-seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--cxk-on-imperial);
+  color: var(--cxk-imperial);
+  font-weight: 900;
+  font-size: 17px;
+  box-shadow: inset 0 0 0 1px var(--cxk-imperial-deep);
+}
+.cxk-brand-title { font-size: 17px; }
+.cxk-brand-sub {
+  font-size: 10px;
+  font-weight: 700;
+  opacity: .72;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+
+/* 通用按钮 */
+.cxk-btn {
+  appearance: none;
+  border: 1px solid var(--cxk-line-strong);
+  background: linear-gradient(180deg, var(--cxk-ink-3), var(--cxk-ink-2));
+  color: var(--cxk-imperial-bright);
+  border-radius: var(--cxk-radius-s);
+  padding: 10px 14px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform .12s ease, box-shadow .15s ease, filter .15s ease;
+}
+.cxk-btn:hover  { filter: brightness(1.12); box-shadow: var(--cxk-shadow-gold); }
+.cxk-btn:active { transform: translateY(1px); }
+.cxk-btn:disabled { opacity: .42; cursor: not-allowed; filter: none; box-shadow: none; }
+
+.cxk-btn-primary {
+  background: linear-gradient(135deg, var(--cxk-imperial-bright), var(--cxk-imperial) 55%, var(--cxk-imperial-deep));
+  color: var(--cxk-on-imperial);
+  border-color: var(--cxk-imperial-deep);
+}
+.cxk-btn-danger {
+  background: linear-gradient(180deg, #4A1B16, #2E100D);
+  color: #FFABA0;
+  border-color: rgba(255, 107, 91, .5);
+}
+.cxk-btn-ghost {
+  background: transparent;
+  border-color: var(--cxk-line);
+  color: var(--cxk-text-sub);
+}
+.cxk-btn-sm { padding: 6px 10px; font-size: 12px; }
+.cxk-btn-block { width: 100%; }
+
+/* 表单 */
+.cxk-input, .cxk-select, .cxk-textarea {
+  width: 100%;
+  background: var(--cxk-ink-0);
+  border: 1px solid var(--cxk-line);
+  border-radius: var(--cxk-radius-s);
+  color: var(--cxk-text);
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.cxk-input:focus, .cxk-select:focus, .cxk-textarea:focus {
+  border-color: var(--cxk-imperial);
+  box-shadow: 0 0 0 3px var(--cxk-imperial-glow);
+}
+.cxk-input::placeholder { color: var(--cxk-text-muted); }
+.cxk-mono { font-family: var(--cxk-font-mono); letter-spacing: .06em; }
+
+/* 卡片与面板 */
+.cxk-card {
+  background: var(--cxk-ink-2);
+  border: 1px solid var(--cxk-line);
+  border-radius: var(--cxk-radius-m);
+  padding: 16px;
+}
+.cxk-card-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--cxk-imperial);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+/* 标签与状态 */
+.cxk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--cxk-line);
+  background: var(--cxk-ink-3);
+  color: var(--cxk-text-sub);
+  font-size: 11px;
+  font-weight: 700;
+}
+.cxk-badge.on { color: var(--cxk-ok); border-color: rgba(107, 224, 166, .45); }
+.cxk-badge.off { color: var(--cxk-danger); border-color: rgba(255, 107, 91, .45); }
+.cxk-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+
+/* 弹层 */
+.cxk-modal-mask {
+  position: fixed; inset: 0; z-index: 90;
+  background: rgba(6, 5, 2, .78);
+  backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+}
+.cxk-modal {
+  width: min(460px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--cxk-ink-2);
+  border: 1px solid var(--cxk-line-strong);
+  border-radius: var(--cxk-radius-l);
+  box-shadow: var(--cxk-shadow), var(--cxk-shadow-gold);
+  padding: 20px;
+}
+.cxk-modal h3 {
+  margin: 0 0 12px;
+  color: var(--cxk-imperial);
+  font-size: 17px;
+  letter-spacing: .04em;
+}
+
+/* 提示条 */
+.cxk-toast {
+  position: fixed; left: 50%; bottom: calc(24px + var(--cxk-safe-bottom));
+  transform: translateX(-50%);
+  z-index: 120;
+  max-width: min(90vw, 460px);
+  background: var(--cxk-imperial);
+  color: var(--cxk-on-imperial);
+  border-radius: 999px;
+  padding: 9px 18px;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: var(--cxk-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s ease, transform .2s ease;
+}
+.cxk-toast.show { opacity: 1; transform: translateX(-50%) translateY(-4px); }
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--cxk-ink-4); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--cxk-imperial-dark); }

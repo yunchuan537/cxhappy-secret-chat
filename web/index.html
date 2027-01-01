@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#FFD000">
+  <meta name="description" content="创想.密聊 —— 端到端加密、私钥仅存本地、网关零存储的匿名密聊应用">
+  <title>创想.密聊 · 创想快客</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="theme/imperial-yellow.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="cxk-surface">
+
+<!-- ============ 启动 / 创建身份 ============ -->
+<section id="view-setup" class="full-view hidden">
+  <div class="setup-wrap">
+    <div class="setup-seal">密</div>
+    <h1 class="setup-title">创想<span class="dot">.</span>密聊</h1>
+    <p class="setup-tagline">以密钥为契 · 以密文为言</p>
+    <div class="setup-features">
+      <div><b>10位随机ID</b><span>无手机号 · 无实名</span></div>
+      <div><b>私钥仅存本地</b><span>可设二次密码 · 一键销毁</span></div>
+      <div><b>端到端加密</b><span>接收方公钥加密 · 网关零存储</span></div>
+    </div>
+    <button id="btn-create-id" class="cxk-btn cxk-btn-primary cxk-btn-block setup-cta">生成我的密聊身份</button>
+    <button id="btn-founder-entry" class="cxk-btn cxk-btn-ghost cxk-btn-block">创世人身份入口（00000000）</button>
+    <p class="setup-note">身份与密钥在本机生成，不经过任何服务器<br>创想happy出品 · 创想快客第 001 款 · 免费使用</p>
+  </div>
+</section>
+
+<!-- ============ 二次密码解锁 ============ -->
+<section id="view-unlock" class="full-view hidden">
+  <div class="setup-wrap">
+    <div class="setup-seal">锁</div>
+    <h1 class="setup-title">解锁本地私钥</h1>
+    <p class="setup-tagline">私钥已由二次密码加密保护，请输入密码解密</p>
+    <div class="cxk-card unlock-card">
+      <label class="field-label">二次密码</label>
+      <input id="unlock-pwd" class="cxk-input" type="password" placeholder="请输入二次密码" autocomplete="current-password">
+      <button id="btn-unlock" class="cxk-btn cxk-btn-primary cxk-btn-block">解锁</button>
+      <p id="unlock-err" class="form-err"></p>
+    </div>
+    <button id="btn-lock-destroy" class="cxk-btn cxk-btn-danger cxk-btn-sm">忘记密码？销毁此身份</button>
+  </div>
+</section>
+
+<!-- ============ 已销毁 ============ -->
+<section id="view-destroyed" class="full-view hidden">
+  <div class="setup-wrap">
+    <div class="setup-seal destroyed-seal">毁</div>
+    <h1 class="setup-title">账号已永久销毁</h1>
+    <p class="setup-tagline">本地私钥已抹除，全部密文与联系人已清空</p>
+    <div class="cxk-card">
+      <p class="muted">该 ID 已无法再解密任何消息，也无法恢复。即使持有旧密文，任何人都无法还原明文。</p>
+    </div>
+    <button id="btn-new-identity" class="cxk-btn cxk-btn-primary cxk-btn-block">创建全新身份</button>
+    <p class="setup-note">这是全新账号，将生成新的 10 位 ID 与密钥对</p>
+  </div>
+</section>
+
+<!-- ============ 主界面 ============ -->
+<section id="view-main" class="app-shell hidden">
+  <header class="cxk-header app-header">
+    <div class="cxk-brand">
+      <span class="cxk-seal">密</span>
+      <div>
+        <div class="cxk-brand-title">创想.密聊</div>
+        <div class="cxk-brand-sub">创想快客 · 001</div>
+      </div>
+    </div>
+    <div class="header-right">
+      <span id="badge-net" class="hdr-badge"><span class="cxk-dot"></span>连接中</span>
+      <button id="btn-requests" class="hdr-icon req-btn" title="好友申请">申<span id="req-count" class="req-dot hidden">0</span></button>
+      <button id="btn-admin" class="hdr-icon hidden" title="后台统计">台</button>
+      <button id="btn-my-qr" class="hdr-icon" title="我的二维码">码</button>
+    </div>
+  </header>
+
+  <div class="id-strip">
+    <span class="id-strip-label">我的 ID</span>
+    <button id="hdr-my-id" class="id-strip-value cxk-mono" title="点击复制我的 ID"></button>
+    <span id="hdr-fp" class="id-strip-fp cxk-mono"></span>
+    <button id="hdr-copy-id" class="id-strip-copy">复制</button>
+  </div>
+
+  <div id="net-warning" class="net-warning hidden">
+    <span>⚠ 尚未配置转发网关，至少配置一个网关才能通讯</span>
+    <button id="btn-goto-gateway" class="cxk-btn cxk-btn-sm">去配置</button>
+  </div>
+
+  <div id="workspace" class="workspace" data-tab="chats">
+    <!-- 左侧：导航 + 联系人 -->
+    <aside id="panel-side" class="side">
+      <div class="side-tabs">
+        <button class="side-tab active" data-tab="chats">会话</button>
+        <button class="side-tab" data-tab="friends">好友</button>
+        <button class="side-tab" data-tab="me">我的</button>
+      </div>
+
+      <div id="side-list" class="side-list">
+        <div class="side-list-top">
+          <span class="side-label">加密会话</span>
+          <button id="btn-add-friend" class="cxk-btn cxk-btn-sm">＋ 加好友</button>
+        </div>
+        <div id="contact-list" class="contact-list"></div>
+      </div>
+    </aside>
+
+    <!-- 右侧：聊天 / 我的 -->
+    <main id="panel-main" class="main">
+      <!-- 空态 -->
+      <div id="chat-empty" class="empty-state">
+        <div class="empty-seal">密</div>
+        <h2>无明文，不留存</h2>
+        <p>选择左侧好友开始加密对话，或扫码添加新好友</p>
+        <div class="empty-id">我的 ID：<b id="empty-my-id" class="cxk-mono"></b> <button id="empty-copy-id" class="cxk-btn cxk-btn-sm">复制</button></div>
+        <div class="empty-tips">
+          <span>🔒 内容用对方公钥加密</span>
+          <span>🗝 私钥只在本机</span>
+          <span>🌐 网关仅转发不存储</span>
+        </div>
+        <button id="btn-empty-add" class="cxk-btn cxk-btn-primary">扫码 / 输入 ID 加好友</button>
+      </div>
+
+      <!-- 对话 -->
+      <div id="chat-view" class="chat-view hidden">
+        <div class="chat-head">
+          <button id="btn-back" class="cxk-btn cxk-btn-ghost cxk-btn-sm">‹ 返回</button>
+          <div class="chat-head-info">
+            <div id="chat-name" class="chat-name"></div>
+            <div id="chat-sub" class="chat-sub cxk-mono"></div>
+          </div>
+          <button id="btn-chat-info" class="cxk-btn cxk-btn-ghost cxk-btn-sm">详情</button>
+        </div>
+        <div id="pending-banner" class="pending-banner hidden">
+          <span id="pending-banner-text" class="pending-text">对方不在线，消息先留存本地，等对方上线后会自动补发</span>
+          <button id="btn-cancel-pending" class="cxk-btn cxk-btn-sm cxk-btn-ghost">一键取消未发送</button>
+        </div>
+        <div id="msg-list" class="msg-list"></div>
+        <div class="composer">
+          <div class="composer-tools">
+            <label class="tool-btn" title="发送加密图片（最大 200 MB）">图片<input id="file-image" type="file" accept="image/*" hidden></label>
+            <label class="tool-btn" title="发送加密视频（最大 200 MB）">视频<input id="file-video" type="file" accept="video/*" hidden></label>
+            <label class="tool-btn" title="发送加密文件（最大 200 MB）">文件<input id="file-any" type="file" hidden></label>
+            <span id="compose-hint" class="compose-hint" title="文件/图片/视频最大 200 MB，具体以网关上限为准；2 分钟内可撤销，删除仅本机">🔒 ≤200MB · 2分钟内可撤销</span>
+          </div>
+          <div class="composer-row">
+            <textarea id="msg-input" class="cxk-textarea" rows="1" placeholder="输入加密消息，Enter 发送…"></textarea>
+            <button id="btn-send" class="cxk-btn cxk-btn-primary">发送</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 我的 / 设置 -->
+      <div id="me-view" class="me-view hidden">
+        <div class="me-grid">
+          <div class="cxk-card id-card">
+            <div class="cxk-card-title">我的密聊身份</div>
+            <div class="id-hero">
+              <div class="id-label">10 位 ID</div>
+              <div id="me-id" class="id-value cxk-mono"></div>
+              <div class="id-actions">
+                <button id="btn-copy-id" class="cxk-btn cxk-btn-sm">复制 ID</button>
+                <button id="btn-copy-code" class="cxk-btn cxk-btn-sm">复制邀请码</button>
+                <button id="btn-show-qr" class="cxk-btn cxk-btn-sm cxk-btn-primary">出示二维码</button>
+              </div>
+            </div>
+            <div class="kv-row"><span>公钥指纹</span><b id="me-fp" class="cxk-mono"></b></div>
+            <div class="kv-row"><span>创建时间</span><b id="me-created"></b></div>
+            <div class="kv-row"><span>私钥保护</span><b id="me-lock-state"></b></div>
+          </div>
+
+          <div id="admin-card" class="cxk-card hidden">
+            <div class="cxk-card-title">创世人 · 后台统计</div>
+            <p class="muted">创世人 ID <b class="cxk-mono">00000000</b> 专属：查看累计生成用户、历史转发消息与在线网关统计。</p>
+            <button id="btn-open-admin" class="cxk-btn cxk-btn-primary cxk-btn-sm">打开后台统计</button>
+          </div>
+
+          <div id="pwd-card" class="cxk-card">
+            <div class="cxk-card-title">二次密码 · 私钥保护</div>
+            <p id="pwd-advice-inline" class="warn-box"></p>
+            <p class="muted">设置后，本地私钥以 PBKDF2-SHA256 + AES-256-GCM 加密保存；每次重新打开应用需输入密码解锁。</p>
+            <div class="form-row">
+              <input id="pwd-new" class="cxk-input" type="password" placeholder="新密码（至少 6 位）">
+              <input id="pwd-confirm" class="cxk-input" type="password" placeholder="确认新密码">
+            </div>
+            <div class="btn-row">
+              <button id="btn-set-pwd" class="cxk-btn cxk-btn-primary cxk-btn-sm">设置 / 修改密码</button>
+              <button id="btn-remove-pwd" class="cxk-btn cxk-btn-ghost cxk-btn-sm">取消密码保护</button>
+              <button id="btn-lock-now" class="cxk-btn cxk-btn-sm">立即锁定</button>
+            </div>
+            <p id="pwd-msg" class="form-err"></p>
+          </div>
+
+          <div id="gateway-card" class="cxk-card">
+            <div class="cxk-card-title">转发网关配置</div>
+            <p class="muted">网关仅负责底层密文转发，不存储任何数据；多个网关自动选用可用网关，互联即可跨网关通信。</p>
+            <div id="gw-summary" class="gw-summary"></div>
+            <div id="gw-top5-tip" class="gw-top5-tip hidden">
+              <span id="gw-top5-tip-text"></span>
+              <button id="btn-setup-top" class="cxk-btn cxk-btn-sm">一键设置</button>
+            </div>
+            <div id="gateway-list" class="gateway-list"></div>
+            <div class="form-row">
+              <input id="gw-input" class="cxk-input cxk-mono" placeholder="ws://183.129.231.254:38602">
+              <button id="btn-add-gw" class="cxk-btn cxk-btn-sm">添加</button>
+            </div>
+            <div class="top5-block">
+              <div class="top5-title">Top 5 使用最多的网关</div>
+              <div id="gw-top5" class="gw-top5">加载中…</div>
+            </div>
+            <div class="gw-config-block">
+              <div class="top5-title">网关附件上限与原因说明</div>
+              <div id="gw-limit-info" class="gw-summary">加载中…</div>
+              <div id="gw-founder-config" class="founder-config hidden">
+                <label class="field-label">启动者设置 · 单文件上限（MB，1~200）</label>
+                <input id="gw-max-mb" class="cxk-input" type="number" min="1" max="200" step="1" value="20">
+                <label class="field-label">限制原因说明（向发送方展示）</label>
+                <textarea id="gw-reason" class="cxk-textarea" rows="3"></textarea>
+                <button id="btn-save-gw-config" class="cxk-btn cxk-btn-primary cxk-btn-sm">保存到网关并同步互联网关</button>
+                <p class="muted small">此配置保存在运行中的网关内存，重启网关可恢复为启动环境变量设定；创世口令默认 CXK2027（可用 ADMIN_PASS 修改）。</p>
+              </div>
+            </div>
+          </div>
+
+          <div id="blacklist-card" class="cxk-card">
+            <div class="cxk-card-title">黑名单 · 防骚扰</div>
+            <p class="muted">拉黑后对方所有消息、好友申请与在线探测将被本机直接忽略，并清除其聊天记录与好友关系；解除后需对方重新发起申请。</p>
+            <div class="form-row">
+              <input id="blacklist-input" class="cxk-input cxk-mono" maxlength="10" placeholder="输入要拉黑的 10 位 ID">
+              <button id="btn-block-id" class="cxk-btn cxk-btn-sm">加入黑名单</button>
+            </div>
+            <div id="blacklist-list" class="blacklist-list"></div>
+          </div>
+
+          <div class="cxk-card danger-card">
+            <div class="cxk-card-title">一键销毁本地私钥</div>
+            <p class="muted">销毁后本地私钥、全部密文消息与联系人将被永久抹除，<b>该账号永久无法再使用且不可恢复</b>。</p>
+            <button id="btn-destroy" class="cxk-btn cxk-btn-danger">销毁本地私钥</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 移动端底栏 -->
+  <nav class="bottom-nav">
+    <button class="bn-btn active" data-tab="chats">会话</button>
+    <button class="bn-btn" data-tab="friends">好友</button>
+    <button class="bn-btn" data-tab="me">我的</button>
+  </nav>
+</section>
+
+<!-- ============ 创世人后台统计 ============ -->
+<section id="view-admin" class="full-view hidden">
+  <div class="admin-wrap">
+    <header class="cxk-header admin-header">
+      <div class="cxk-brand">
+        <span class="cxk-seal">创</span>
+        <div>
+          <div class="cxk-brand-title">后台统计 · 创世人</div>
+          <div class="cxk-brand-sub">创想快客 · 创世人 ID 00000000</div>
+        </div>
+      </div>
+      <button id="btn-admin-back" class="cxk-btn cxk-btn-sm">返回应用</button>
+    </header>
+    <div class="admin-body">
+      <div class="admin-toolbar">
+        <span id="admin-updated" class="muted"></span>
+        <button id="btn-admin-refresh" class="cxk-btn cxk-btn-primary cxk-btn-sm">刷新统计</button>
+      </div>
+      <div class="stat-grid">
+        <div class="stat-card"><div class="stat-label">总共生成用户数量</div><div id="stat-users" class="stat-value">--</div></div>
+        <div class="stat-card"><div class="stat-label">历史转发消息数</div><div id="stat-msgs" class="stat-value">--</div></div>
+        <div class="stat-card"><div class="stat-label">当前在线用户数</div><div id="stat-online-users" class="stat-value">--</div></div>
+        <div class="stat-card"><div class="stat-label">当前在线网关数</div><div id="stat-online-gws" class="stat-value">--</div></div>
+      </div>
+      <div class="cxk-card">
+        <div class="cxk-card-title">Top 5 使用最多的网关</div>
+        <div id="admin-top5" class="gw-top5"></div>
+      </div>
+      <div class="cxk-card">
+        <div class="cxk-card-title">启动者网关附件配置</div>
+        <div id="admin-gw-config" class="gw-summary">加载中…</div>
+      </div>
+      <p class="muted small">统计仅含计数与用户 ID 摘要；网关仍零落盘、不存储任何消息内容。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 弹层：加好友 ============ -->
+<div id="modal-add" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>添加加密好友</h3>
+    <div class="seg-tabs">
+      <button class="seg active" data-add="scan">扫码</button>
+      <button class="seg" data-add="id">输入 ID</button>
+      <button class="seg" data-add="code">邀请码</button>
+    </div>
+
+    <div id="add-scan" class="add-pane">
+      <div class="scan-box">
+        <video id="scan-video" playsinline muted></video>
+        <div class="scan-frame"></div>
+      </div>
+      <div class="btn-row">
+        <button id="btn-scan-start" class="cxk-btn cxk-btn-primary cxk-btn-sm">开启摄像头</button>
+        <label class="cxk-btn cxk-btn-sm">从相册识别<input id="scan-file" type="file" accept="image/*" hidden></label>
+      </div>
+      <p class="muted small">扫描对方「我的二维码」即可直接获得其公钥，无需网关在线。</p>
+    </div>
+
+    <div id="add-id" class="add-pane hidden">
+      <label class="field-label">对方 10 位 ID 码</label>
+      <input id="add-id-input" class="cxk-input cxk-mono" maxlength="10" placeholder="例如 a1b2c3d4e5">
+      <label class="field-label">备注名（可选）</label>
+      <input id="add-id-name" class="cxk-input" placeholder="给对方起个名字">
+      <button id="btn-send-keyreq" class="cxk-btn cxk-btn-primary cxk-btn-block">发送好友申请</button>
+      <p class="muted small">对方在线收到申请并点「同意」后才会互存公钥；网关不存数据，对方离线时请改用扫码或邀请码。</p>
+    </div>
+
+    <div id="add-code" class="add-pane hidden">
+      <label class="field-label">粘贴对方邀请码（CXK1:...）</label>
+      <textarea id="add-code-input" class="cxk-textarea" rows="3" placeholder="CXK1:xxxxxxxxxx:BASE64PUBLICKEY:ws://..."></textarea>
+      <button id="btn-import-code" class="cxk-btn cxk-btn-primary cxk-btn-block">导入好友公钥</button>
+    </div>
+
+    <p id="add-msg" class="form-err"></p>
+    <button class="cxk-btn cxk-btn-ghost cxk-btn-block modal-close">关闭</button>
+  </div>
+</div>
+
+<!-- ============ 弹层：我的二维码 ============ -->
+<div id="modal-qr" class="cxk-modal-mask hidden">
+  <div class="cxk-modal qr-modal">
+    <h3>我的加密名片</h3>
+    <div class="qr-paper"><canvas id="qr-canvas"></canvas></div>
+    <div class="qr-id cxk-mono" id="qr-id"></div>
+    <textarea id="qr-code-text" class="cxk-textarea cxk-mono" rows="2" readonly></textarea>
+    <div class="btn-row">
+      <button id="btn-qr-copy" class="cxk-btn cxk-btn-primary cxk-btn-sm">复制邀请码</button>
+      <button class="cxk-btn cxk-btn-sm modal-close">关闭</button>
+    </div>
+    <p class="muted small">二维码内含你的 ID 与公钥，不含私钥。请通过可信渠道交换并核对指纹。</p>
+  </div>
+</div>
+
+<!-- ============ 弹层：联系人详情 ============ -->
+<div id="modal-contact" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>好友详情</h3>
+    <div class="kv-row"><span>ID</span><b id="ci-id" class="cxk-mono"></b></div>
+    <div class="kv-row"><span>备注</span><b id="ci-name"></b></div>
+    <div class="kv-row"><span>公钥指纹</span><b id="ci-fp" class="cxk-mono"></b></div>
+    <div class="kv-row"><span>所属网关</span><b id="ci-gw" class="cxk-mono"></b></div>
+    <p class="muted small">请通过语音/线下核对公钥指纹，确保未被中间人替换。</p>
+    <div class="btn-row">
+      <button id="btn-ci-rename" class="cxk-btn cxk-btn-sm">修改备注</button>
+      <button id="btn-ci-del" class="cxk-btn cxk-btn-danger cxk-btn-sm">删除好友</button>
+      <button id="btn-ci-block" class="cxk-btn cxk-btn-danger cxk-btn-sm">加入黑名单</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹层：销毁确认 ============ -->
+<div id="modal-destroy" class="cxk-modal-mask hidden">
+  <div class="cxk-modal danger-modal">
+    <h3>⚠ 永久销毁本地私钥</h3>
+    <p class="danger-text">此操作不可撤销！将立即擦除本机私钥、全部加密聊天记录与联系人。该 ID 将永久无法解密和登录，任何人都无法恢复。</p>
+    <label class="field-label">请输入「销毁」二字以确认</label>
+    <input id="destroy-confirm" class="cxk-input" placeholder="销毁">
+    <div class="btn-row">
+      <button id="btn-destroy-yes" class="cxk-btn cxk-btn-danger cxk-btn-block">确认永久销毁</button>
+    </div>
+    <button class="cxk-btn cxk-btn-ghost cxk-btn-block modal-close">取消</button>
+  </div>
+</div>
+
+<!-- ============ 弹层：明文导出提醒 ============ -->
+<div id="modal-save-warn" class="cxk-modal-mask hidden">
+  <div class="cxk-modal danger-modal">
+    <h3>⚠ 解密后明文导出提醒</h3>
+    <p class="danger-text">即将把文件/图片/视频保存到本机：<b id="save-file-name" class="cxk-mono"></b><br>
+    保存的文件为<b>解密后的原始文件</b>，将脱离本应用的加密保护，<b>请自行保证数据安全</b>。</p>
+    <div class="btn-row">
+      <button id="btn-save-confirm" class="cxk-btn cxk-btn-primary cxk-btn-sm">我已了解，保存到本地</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹层：创世人身份 ============ -->
+<div id="modal-founder" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>创世人身份 · 00000000</h3>
+    <p class="muted">创世人可查看全网关后台统计。请输入创世口令，本机将生成固定 ID <b class="cxk-mono">00000000</b> 与独立密钥对。</p>
+    <label class="field-label">创世口令</label>
+    <input id="founder-pass" class="cxk-input" type="password" placeholder="请输入创世口令">
+    <p id="founder-msg" class="form-err"></p>
+    <div class="btn-row">
+      <button id="btn-founder-create" class="cxk-btn cxk-btn-primary cxk-btn-sm">创建创世人身份</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹层：好友申请 ============ -->
+<div id="modal-requests" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>好友申请（需你同意）</h3>
+    <div id="request-list" class="request-list"></div>
+    <button class="cxk-btn cxk-btn-ghost cxk-btn-block modal-close">关闭</button>
+  </div>
+</div>
+
+<!-- ============ 弹层：建议设置二次密码 ============ -->
+<div id="modal-pwd-advice" class="cxk-modal-mask hidden">
+  <div class="cxk-modal danger-modal">
+    <h3>建议设置二次密码</h3>
+    <p class="danger-text">当前本地私钥未加密保存。若设备丢失或被他人拿到，聊天内容可能被直接解密泄露。建议现在设置二次密码保护私钥。</p>
+    <p class="muted small">二次密码仅用于本机加密私钥，不会上传或保存；请务必妥善记牢，<b>一旦丢失将无法找回</b>。</p>
+    <div class="btn-row">
+      <button id="btn-advice-set" class="cxk-btn cxk-btn-primary cxk-btn-sm">立即设置</button>
+      <button id="btn-advice-later" class="cxk-btn cxk-btn-ghost cxk-btn-sm">暂不设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹层：设置前二次密码丢失提醒 ============ -->
+<div id="modal-pwd-warn" class="cxk-modal-mask hidden">
+  <div class="cxk-modal danger-modal">
+    <h3>⚠ 二次密码丢失将无法找回</h3>
+    <p class="danger-text">二次密码<b>不保存在本机，也不上传任何服务器</b>。请务必先妥善保存好密码（勿与设备放在一起）。<br>
+    一旦遗忘，本地私钥将<b>永久无法解密</b>，该账号无法恢复，只能销毁并重新创建身份。</p>
+    <div class="btn-row">
+      <button id="btn-pwd-confirm" class="cxk-btn cxk-btn-primary cxk-btn-sm">我已保存密码，确认设置</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">返回修改</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹层：附件超限提示 ============ -->
+<div id="modal-limit-warn" class="cxk-modal-mask hidden">
+  <div class="cxk-modal danger-modal">
+    <h3>⚠ 附件超出网关上限</h3>
+    <p class="danger-text">文件 <b id="limit-file-name" class="cxk-mono"></b>（<b id="limit-file-size"></b>）超过当前网关设置的 <b id="limit-max-mb"></b> 上限，未发送。应用允许的文件/图片/视频最大为 200 MB，具体以网关配置为准。</p>
+    <div class="gw-summary warn" id="limit-reason"></div>
+    <div class="btn-row" style="margin-top:12px">
+      <button id="btn-limit-goto-config" class="cxk-btn cxk-btn-primary cxk-btn-sm">查看网关配置</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">我知道了</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹层：创世人网关配置口令 ============ -->
+<div id="modal-gw-pass" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>创世人网关配置</h3>
+    <p class="muted">将把附件上限与原因说明写入当前已配置的转发网关（并同步至互联网关）。请输入创世口令。</p>
+    <label class="field-label">创世口令</label>
+    <input id="gw-pass-input" class="cxk-input" type="password" placeholder="默认 CXK2027">
+    <p id="gw-pass-msg" class="form-err"></p>
+    <div class="btn-row">
+      <button id="btn-gw-pass-ok" class="cxk-btn cxk-btn-primary cxk-btn-sm">确认保存</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="cxk-toast"></div>
+
+<script src="vendor/qrcode.js"></script>
+<script src="vendor/jsQR.js"></script>
+<script src="crypto.js"></script>
+<script src="store.js"></script>
+<script src="net.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# 依赖与构建产物
+node_modules/
+app/www/
+app/android/
+app/.gradle/
+
+# Go 编译产物
+gateway/cxk-gateway
+gateway/cxk-gateway.exe
+gateway/*.test
+gateway/*.out
+
+# 测试与运行产物
+tests/e2e_last.log
+*.log
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.miora

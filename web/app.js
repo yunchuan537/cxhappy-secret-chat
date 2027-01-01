@@ -1,0 +1,1713 @@
+/**
+ * 创想.密聊 · 主程序
+ * 创想happy出品 / 创想快客 001
+ * 原则：明文永不落盘、私钥永不离开本机、网关零存储
+ */
+(() => {
+  const C = window.CXKCrypto;
+  const DB = window.CXKStore;
+  const $ = id => document.getElementById(id);
+  const RECALL_WINDOW = 2 * 60 * 1000; // 已发送消息 2 分钟内可撤销
+  const PRESENCE_TTL = 12000;          // 最近一次收到对方数据包的有效期
+  const PROBE_TIMEOUT = 4000;          // 主动探测无回应即判定离线
+  const FOUNDER_ID = '00000000';
+  const FOUNDER_PASS = 'CXK2027';
+  const MAX_ATTACHMENT = 200 * 1024 * 1024; // 文件/图片/视频应用硬上限 200MB
+  const DEFAULT_LIMIT_REASON = '由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关，私有网关仅限内部沟通，如果能够开放出去给世界使用，则表示莫大欢迎，宣扬我为人人、人人为我的，共建、共享开源精神';
+
+  const S = {
+    ident: null,        // { id, pubB64, privStore, createdAt }
+    privRaw: null,      // Uint8Array，仅内存，锁定/销毁时覆写
+    privKey: null,      // CryptoKey，仅内存
+    settings: { gateways: [] },
+    contacts: new Map(),
+    messages: [],
+    plainCache: new Map(),
+    seenMids: new Set(),
+    unread: new Map(),
+    presence: new Map(),  // peerId -> 最近在线时间戳
+    probeAt: new Map(),   // peerId -> 尚未回应的 PRESENCE_REQ 发出时间
+    uiSig: '',
+    retryTimer: null,
+    net: null,
+    activePeer: null,
+    tab: 'chats',
+    detailContact: null,
+    export: null,
+    pendingPwd: null,
+    requests: [],       // 待审批好友申请（仅存对方公开 ID/公钥，不存私钥/明文）
+    blacklist: [],      // 本机黑名单（防骚扰，不上传网关）
+    gwLimit: { maxFileMB: 20, maxClientMB: 200, limitReason: DEFAULT_LIMIT_REASON },
+    adminStats: null,
+    adminTimer: null,
+    statsTimer: null,
+    scan: { stream: null, timer: null, running: false }
+  };
+
+  // ---------- 通用 UI ----------
+  let toastTimer;
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+  function showView(name) {
+    for (const v of ['setup', 'unlock', 'destroyed', 'main', 'admin']) {
+      $('view-' + v).classList.toggle('hidden', v !== name);
+    }
+  }
+  function modal(id, open) { $(id).classList.toggle('hidden', !open); }
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function timeStr(ts) {
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  }
+  function dateStr(ts) {
+    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+  }
+  function countdown(ms) {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+  /** 仅本机可见的系统提示（不加密传输、不占网关） */
+  async function addLocalNotice(peerId, text, revokedMid = '') {
+    const rec = { msgId: C.uuid(), peerId, dir: 'sys', text, revokedMid, ts: Date.now(), status: 'local' };
+    S.messages.push(rec);
+    try { await DB.putMessage(rec); } catch (_) {}
+    return rec;
+  }
+  async function dropMessage(msgId) {
+    S.messages = S.messages.filter(m => m.msgId !== msgId);
+    S.plainCache.delete(msgId);
+    try { await DB.delMessage(msgId); } catch (_) {}
+  }
+  function isRevoked(mid) {
+    return mid && S.messages.some(m => m.dir === 'sys' && m.revokedMid === mid);
+  }
+  // 公网默认部署地址：网页 http://183.129.231.254:38601/  网关 38602 / 38603
+  const DEFAULT_GATEWAY_HOST = '183.129.231.254';
+  const DEFAULT_GATEWAY_PORTS = [38602, 38603];
+  function defaultGateways() {
+    // 支持通过 ?gw=ws://host:port 预设网关，便于自定义/多网关部署
+    const custom = [...new Set(new URLSearchParams(location.search).getAll('gw').filter(Boolean))];
+    if (custom.length) return custom;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    // 网页在线版：与页面同主机（http://183.129.231.254:38601 → ws://183.129.231.254:38602/38603；本地 127.0.0.1 同理）
+    // App 容器（file:// 或 localhost）没有同源主机：使用公网默认网关主机
+    const h = location.hostname;
+    const sameHost = (location.protocol === 'http:' || location.protocol === 'https:') && h;
+    const host = sameHost ? h : DEFAULT_GATEWAY_HOST;
+    return DEFAULT_GATEWAY_PORTS.map(p => `${proto}//${host}:${p}`);
+  }
+
+  // ---------- 身份与启动 ----------
+  async function createIdentity(founder = false) {
+    const btnId = founder ? 'btn-founder-create' : 'btn-create-id';
+    const label = founder ? '创建创世人身份' : '生成我的密聊身份';
+    const btn = $(btnId);
+    btn.disabled = true; btn.textContent = '本机生成 RSA-2048 密钥对中…';
+    try {
+      const ident = await C.generateIdentity(founder ? FOUNDER_ID : undefined);
+      const rec = {
+        id: ident.id,
+        pubB64: ident.pubB64,
+        privStore: { mode: 'plain', rawB64: C.b64(ident.privRaw) },
+        createdAt: Date.now(),
+        founder: !!founder
+      };
+      await DB.setKV('identity', rec);
+      await DB.setKV('settings', { gateways: defaultGateways() });
+      ident.privRaw.fill(0);
+      modal('modal-founder', false);
+      $('founder-pass').value = '';
+      $('founder-msg').textContent = '';
+      toast(founder ? '创世人身份已生成：' + FOUNDER_ID : '身份已生成：' + rec.id);
+      await boot();
+    } catch (e) {
+      toast('生成失败：' + e.message);
+      btn.disabled = false; btn.textContent = label;
+    }
+  }
+
+  async function initPrivKey(raw) {
+    S.privRaw = new Uint8Array(raw);
+    S.privKey = await C.importPrivateKey(S.privRaw);
+  }
+
+  // 串行化启动流程：页面初次加载的 boot() 与创建身份/解锁后的 boot() 必须排队执行，
+  // 否则两次 enterApp 并发会创建两个网络实例，旧实例的迟到回调会把状态写成「全部网关离线」。
+  let bootChain = Promise.resolve();
+  function boot() {
+    bootChain = bootChain.then(runBoot, runBoot);
+    return bootChain;
+  }
+  async function runBoot() {
+    await DB.open();
+    if (await DB.getKV('destroyed')) { showView('destroyed'); return; }
+    const ident = await DB.getKV('identity');
+    if (!ident) { showView('setup'); return; }
+    S.ident = ident;
+    const st = await DB.getKV('settings');
+    S.settings = (st && Array.isArray(st.gateways)) ? st : { gateways: defaultGateways() };
+
+    if (ident.privStore.mode === 'locked') {
+      $('unlock-pwd').value = '';
+      $('unlock-err').textContent = '';
+      showView('unlock');
+      $('unlock-pwd').focus();
+      return;
+    }
+    await initPrivKey(C.unb64(ident.privStore.rawB64));
+    await enterApp();
+  }
+
+  async function unlock() {
+    const pwd = $('unlock-pwd').value;
+    if (!pwd) { $('unlock-err').textContent = '请输入二次密码'; return; }
+    try {
+      const raw = await C.decryptPrivateKeyRaw(S.ident.privStore.blob, pwd);
+      await initPrivKey(raw);
+      raw.fill(0);
+      $('unlock-err').textContent = '';
+      await enterApp();
+    } catch (_) {
+      $('unlock-err').textContent = '密码错误，无法解密本地私钥';
+    }
+  }
+
+  async function enterApp() {
+    showView('main');
+    const cs = await DB.allContacts();
+    S.contacts.clear();
+    for (const c of cs) S.contacts.set(c.id, c);
+    S.messages = await DB.allMessages();
+    S.messages.sort((a, b) => a.ts - b.ts);
+    S.plainCache.clear();
+    S.unread.clear();
+    S.presence.clear();
+    S.probeAt.clear();
+    S.uiSig = '';
+    // 旧版本遗留的 sent/unconfirmed 消息统一纳入本机待发队列
+    for (const m of S.messages) {
+      if (m.dir === 'out' && (m.status === 'sent' || m.status === 'unconfirmed' || m.status === 'pending')) {
+        m.status = 'pending';
+        await DB.putMessage(m);
+      }
+    }
+
+    S.requests = (await DB.getKV('requests')) || [];
+    S.blacklist = (await DB.getKV('blacklist')) || [];
+    renderMe();
+    renderContacts();
+    renderGateways();
+    renderRequests();
+    renderBlacklist();
+    setTab('chats');
+
+    if (S.net) S.net.stop();
+    S.net = new window.CXKNet({
+      id: S.ident.id,
+      gateways: S.settings.gateways,
+      onPacket: handlePacket,
+      onStatus: renderNetStatus
+    });
+    S.net.start();
+    startRetryLoop();
+    startStatsLoop();
+    // 首次使用且未设二次密码时主动建议设置，防止设备丢失泄露
+    if (S.ident.privStore.mode !== 'locked' && !S.settings.pwdAdviceShown) {
+      setTimeout(() => {
+        if (S.ident && S.ident.privStore.mode !== 'locked' && !S.settings.pwdAdviceShown) {
+          modal('modal-pwd-advice', true);
+        }
+      }, 500);
+    }
+  }
+
+  function renderNetStatus(list) {
+    const ok = list.filter(x => x.ok);
+    const active = list.find(x => x.active && x.ok);
+    const badge = $('badge-net');
+    badge.classList.toggle('off', ok.length === 0);
+    badge.innerHTML = '';
+    badge.append(el('span', 'cxk-dot'));
+    let text;
+    if (list.length === 0) text = '未配置网关';
+    else if (ok.length === 0) text = `全部网关离线 (0/${list.length})`;
+    else text = `已连 ${ok.length}/${list.length} · 主用 ${active.gw || active.url.replace(/^wss?:\/\//, '')}`;
+    badge.append(document.createTextNode(text));
+    $('net-warning').classList.toggle('hidden', list.length > 0);
+    renderGateways();
+    if (ok.length > 0) retryPending();
+  }
+
+  function isOnline(peerId) {
+    return Date.now() - (S.presence.get(peerId) || 0) < PRESENCE_TTL;
+  }
+  function refreshPresence(peerId, ts = Date.now()) {
+    if (!C.validId(peerId)) return;
+    S.presence.set(peerId, ts);
+    S.probeAt.delete(peerId);
+  }
+  /** 主动探测：同一时刻只保留一个未回应探测，超时由轮询判定离线 */
+  function probePeer(peerId) {
+    if (!S.net || !S.net.online || !S.ident || !C.validId(peerId)) return;
+    const at = S.probeAt.get(peerId);
+    if (at && Date.now() - at < PROBE_TIMEOUT) return;
+    const sent = S.net.send({ t: 'PRESENCE_REQ', from: S.ident.id, to: peerId, mid: C.uuid(), ts: Date.now() });
+    if (sent) S.probeAt.set(peerId, Date.now());
+  }
+
+  /** 发送方本机重发队列：网关零存储，未确认的密文与撤销指令只在自己设备排队，上线自动送达 */
+  function retryPending() {
+    if (!S.net || !S.net.online || !S.ident) return;
+    const pending = S.messages.filter(m => m.dir === 'out' && (m.status === 'pending' || m.status === 'revoking'));
+    if (!pending.length) return;
+    const peers = [...new Set(pending.map(m => m.peerId))];
+    for (const peerId of peers) {
+      probePeer(peerId);
+      for (const rec of pending.filter(m => m.peerId === peerId)) {
+        if (rec.status === 'revoking') {
+          S.net.send({ t: 'REVOKE', from: S.ident.id, to: peerId, mid: rec.revokeMid, ts: rec.revokedAt, ct: rec.revokeEnv });
+        } else {
+          S.net.send({ t: 'MSG', from: S.ident.id, to: peerId, mid: rec.msgId, ts: rec.ts, ct: rec.sendEnv || rec.env });
+        }
+      }
+    }
+  }
+
+  /** 在线状态与消息状态由同一套探测结果驱动，避免「显示在线却提示不在线」 */
+  function uiSignature() {
+    const contacts = [...S.contacts.keys()].sort().map(id => `${id}:${isOnline(id) ? 1 : 0}`).join(',');
+    const pend = S.messages.filter(m => m.dir === 'out' && m.status === 'pending')
+      .map(m => `${m.msgId}:${m.status}`).join(',');
+    const recallTick = S.messages.some(m => m.dir === 'out' && m.status !== 'revoking' && Date.now() - m.ts < RECALL_WINDOW)
+      ? Math.floor(Date.now() / 5000) : '';
+    return contacts + '|' + pend + '|' + recallTick;
+  }
+
+  function startRetryLoop() {
+    if (S.retryTimer) clearInterval(S.retryTimer);
+    S.retryTimer = setInterval(() => {
+      const now = Date.now();
+      // 探测超时且期间没收到对方任何包 -> 明确判定离线，同步刷新头像状态
+      for (const [peerId, at] of [...S.probeAt.entries()]) {
+        if (now - at >= PROBE_TIMEOUT && now - (S.presence.get(peerId) || 0) >= PROBE_TIMEOUT) {
+          S.probeAt.delete(peerId);
+          S.presence.delete(peerId);
+        }
+      }
+      for (const id of S.contacts.keys()) probePeer(id);
+      retryPending();
+      const sig = uiSignature();
+      if (sig !== S.uiSig) {
+        S.uiSig = sig;
+        renderContacts();
+        if (S.activePeer && !$('chat-view').classList.contains('hidden')) renderMessages();
+      }
+    }, 2000);
+  }
+
+  function stopRetryLoop() {
+    if (S.retryTimer) { clearInterval(S.retryTimer); S.retryTimer = null; }
+  }
+
+  // ---------- 黑名单（本机防骚扰，不上传网关） ----------
+  function isBlacklisted(id) {
+    return !!id && S.blacklist.some(b => b.id === id);
+  }
+  async function persistBlacklist() {
+    try { await DB.setKV('blacklist', S.blacklist); } catch (_) {}
+    renderBlacklist();
+  }
+  function renderBlacklist() {
+    const box = $('blacklist-list');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!S.blacklist.length) { box.append(el('div', 'blacklist-empty', '暂无黑名单 ID')); return; }
+    for (const b of S.blacklist) {
+      const row = el('div', 'blacklist-item');
+      row.append(el('span', 'bid', b.id));
+      row.append(el('span', 'bmeta', (b.name && b.name !== b.id ? b.name + ' · ' : '') + dateStr(b.ts)));
+      const un = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm', '移出');
+      un.onclick = () => unblockId(b.id);
+      row.append(un);
+      box.append(row);
+    }
+  }
+  async function blockId(id, name = '') {
+    if (!C.validId(id)) { toast('ID 必须为 10 位小写字母或数字'); return false; }
+    if (id === S.ident.id) { toast('不能拉黑自己'); return false; }
+    if (isBlacklisted(id)) { toast('该 ID 已在黑名单中'); return false; }
+    const c = S.contacts.get(id);
+    S.blacklist.unshift({ id, name: name || (c && c.name) || id, ts: Date.now() });
+    await persistBlacklist();
+    // 清除好友关系、聊天记录、待处理申请与在线状态，彻底阻断骚扰
+    if (c) { await DB.delContact(id); S.contacts.delete(id); }
+    const msgs = S.messages.filter(m => m.peerId === id);
+    for (const m of msgs) await dropMessage(m.msgId);
+    const before = S.requests.length;
+    S.requests = S.requests.filter(r => r.id !== id);
+    if (before !== S.requests.length) await persistRequests();
+    S.unread.delete(id); S.presence.delete(id); S.probeAt.delete(id);
+    if (S.activePeer === id) backFromChat();
+    renderContacts();
+    renderMessages();
+    renderRequests();
+    toast('已拉黑 ' + id + '，其消息与申请将被本机忽略');
+    return true;
+  }
+  async function unblockId(id) {
+    S.blacklist = S.blacklist.filter(b => b.id !== id);
+    await persistBlacklist();
+    toast('已将 ' + id + ' 移出黑名单；需重新发起好友申请');
+  }
+
+  // ---------- 联系人 ----------
+  async function saveContact({ id, pubB64, name, gateway }) {
+    if (isBlacklisted(id)) throw new Error('对方已在本机黑名单中');
+    if (!C.validId(id)) throw new Error('ID 格式不正确');
+    if (id === S.ident.id) throw new Error('不能添加自己');
+    if (!pubB64 || typeof pubB64 !== 'string') throw new Error('缺少对方公钥');
+    await C.importPublicKey(pubB64); // 校验公钥有效性
+    const fp = await C.fingerprint(pubB64);
+    const old = S.contacts.get(id);
+    const c = {
+      id,
+      pubB64,
+      name: (old && old.name && old.name !== id && !name) ? old.name : (name || (old && old.name) || id),
+      gateway: gateway || (old && old.gateway) || '',
+      fp,
+      addedAt: (old && old.addedAt) || Date.now()
+    };
+    await DB.putContact(c);
+    S.contacts.set(id, c);
+    toast('已保存好友公钥：' + c.name);
+    renderContacts();
+    return c;
+  }
+
+  // ---------- 好友申请审批 ----------
+  async function persistRequests() {
+    try { await DB.setKV('requests', S.requests); } catch (_) {}
+    renderRequests();
+  }
+  function renderRequests() {
+    const dot = $('req-count');
+    if (dot) {
+      dot.textContent = String(S.requests.length);
+      dot.classList.toggle('hidden', S.requests.length === 0);
+    }
+    const box = $('request-list');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!S.requests.length) { box.append(el('div', 'muted', '暂无待处理的好友申请')); return; }
+    for (const r of S.requests) {
+      const item = el('div', 'request-item');
+      const head = el('div');
+      head.append(el('span', 'rid', r.id));
+      head.append(document.createTextNode(' · 指纹 ' + (r.fp || '').slice(0, 8) + ' · ' + timeStr(r.ts)));
+      item.append(head);
+      const acts = el('div', 'request-actions');
+      const yes = el('button', 'cxk-btn cxk-btn-primary cxk-btn-sm', '同意');
+      yes.onclick = () => approveRequest(r.mid);
+      const no = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm', '拒绝');
+      no.onclick = () => rejectRequest(r.mid);
+      const blk = el('button', 'cxk-btn cxk-btn-danger cxk-btn-sm', '拉黑');
+      blk.onclick = () => { S.requests = S.requests.filter(x => x.mid !== r.mid); persistRequests(); blockId(r.id); if (!S.requests.length) modal('modal-requests', false); };
+      acts.append(yes, no, blk);
+      item.append(acts);
+      box.append(item);
+    }
+  }
+  async function approveRequest(mid) {
+    const i = S.requests.findIndex(r => r.mid === mid);
+    if (i < 0) return;
+    const r = S.requests[i];
+    S.requests.splice(i, 1);
+    try {
+      const c = await saveContact({ id: r.id, pubB64: r.pubB64, gateway: r.gwFrom });
+      if (S.net) S.net.send({
+        t: 'KEY_RES', from: S.ident.id, to: r.id, mid: C.uuid(), ts: Date.now(),
+        pubB64: S.ident.pubB64, gwFrom: S.net.activeUrl || ''
+      });
+      await persistRequests();
+      toast(`已同意 ${c.name} 的好友申请`);
+    } catch (e) {
+      S.requests.splice(i, 0, r);
+      await persistRequests();
+      toast('同意失败：' + e.message);
+    }
+    if (!S.requests.length) modal('modal-requests', false);
+  }
+  async function rejectRequest(mid) {
+    const i = S.requests.findIndex(r => r.mid === mid);
+    if (i < 0) return;
+    const r = S.requests[i];
+    S.requests.splice(i, 1);
+    if (S.net) S.net.send({ t: 'KEY_REJECT', from: S.ident.id, to: r.id, mid: C.uuid(), ts: Date.now() });
+    await persistRequests();
+    toast('已拒绝 ' + r.id + ' 的好友申请');
+    if (!S.requests.length) modal('modal-requests', false);
+  }
+  /** 扫码/邀请码：对方主动出示名片，导入后回传自己的公钥完成双向绑定 */
+  async function importInvite(info) {
+    const c = await saveContact(info);
+    if (S.net && S.net.online) {
+      S.net.send({ t: 'KEY_SHARE', from: S.ident.id, to: c.id, mid: C.uuid(), ts: Date.now(), pubB64: S.ident.pubB64, gwFrom: S.net.activeUrl || '' });
+    }
+    return c;
+  }
+
+  function lastMessage(peerId) {
+    for (let i = S.messages.length - 1; i >= 0; i--) {
+      const m = S.messages[i];
+      if (m.peerId === peerId && m.status !== 'revoking' && m.dir !== 'sys') return m;
+    }
+    return null;
+  }
+
+  function renderContacts() {
+    const box = $('contact-list');
+    box.innerHTML = '';
+    if (S.contacts.size === 0) {
+      const e = el('div', 'contact-empty', '暂无好友\n\n点击「＋ 加好友」扫码或输入对方 10 位 ID');
+      e.style.whiteSpace = 'pre-line';
+      box.append(e);
+      return;
+    }
+    const sorted = [...S.contacts.values()].sort((a, b) => {
+      const ma = lastMessage(a.id), mb = lastMessage(b.id);
+      return (mb ? mb.ts : b.addedAt) - (ma ? ma.ts : a.addedAt);
+    });
+    for (const c of sorted) {
+      const item = el('div', 'contact-item' + (S.activePeer === c.id ? ' active' : ''));
+      item.append(el('div', 'avatar', (c.name || c.id).slice(0, 1).toUpperCase()));
+      const meta = el('div', 'contact-meta');
+      const top = el('div');
+      top.append(el('span', 'contact-name', c.name));
+      if (isOnline(c.id)) {
+        const b = el('span', 'cxk-badge on', '在线');
+        b.style.marginLeft = '6px';
+        top.append(b);
+      }
+      if (S.unread.get(c.id)) {
+        const b = el('span', 'cxk-badge on', String(S.unread.get(c.id)));
+        b.style.marginLeft = '6px';
+        top.append(b);
+      }
+      meta.append(top);
+      meta.append(el('div', 'contact-id', c.id));
+      const last = lastMessage(c.id);
+      if (last) meta.append(el('div', 'contact-preview',
+        last.dir === 'out' ? (last.status === 'pending'
+          ? (isOnline(c.id) ? '我：等待对方确认' : '我：留存本地 · 待上线补发')
+          : '我：已加密消息') : '收到加密消息'));
+      item.append(meta);
+      item.onclick = () => openChat(c.id);
+      box.append(item);
+    }
+  }
+
+  // ---------- 网络包处理 ----------
+  async function handlePacket(p, fromUrl) {
+    if (!p || !p.mid || !C.validId(p.to) || p.to !== S.ident.id) return;
+    if (isBlacklisted(p.from)) return; // 本机直接丢弃黑名单 ID 的一切包
+    if (p.t === 'LIMIT_ERROR') {
+      syncGatewayLimit(p);
+      const label = '该附件';
+      toast(`${label}超过当前网关上限 ${p.maxFileMB} MB，未发送：${p.limitReason || ''}`.slice(0, 160));
+      return;
+    }
+    if (S.seenMids.has(p.mid)) {
+      // 重发的 MSG/REVOKE 仍须补发回执，否则对方 ACK 丢失后会永远停在待确认
+      if (p.t === 'MSG') S.net.send({ t: 'ACK', from: S.ident.id, to: p.from, mid: p.mid, ts: Date.now() });
+      else if (p.t === 'REVOKE') S.net.send({ t: 'REVOKE_ACK', from: S.ident.id, to: p.from, mid: p.mid, ts: Date.now() });
+      return;
+    }
+    S.seenMids.add(p.mid);
+    if (S.seenMids.size > 4000) S.seenMids = new Set([...S.seenMids].slice(-2000));
+
+    // 在线探测：收到请求即回执，使对方可判定是否在线并触发重发
+    if (p.t === 'PRESENCE_REQ') {
+      refreshPresence(p.from);
+      S.uiSig = '';
+      if (S.ident) {
+        S.net.send({ t: 'PRESENCE', from: S.ident.id, to: p.from, mid: C.uuid(), ts: Date.now(), online: true });
+      }
+      renderContacts();
+      return;
+    }
+    if (p.t === 'PRESENCE') {
+      refreshPresence(p.from);
+      S.uiSig = ''; // 强制刷新在线状态
+      renderContacts();
+      if (S.activePeer === p.from) renderMessages();
+      return;
+    }
+
+    refreshPresence(p.from);
+
+    if (p.t === 'KEY_REQ') {
+      if (!p.pubB64 || !C.validId(p.from)) return;
+      if (S.contacts.has(p.from)) {
+        // 已是好友：允许重新同步公钥，不再弹申请
+        try { await saveContact({ id: p.from, pubB64: p.pubB64, gateway: p.gwFrom }); } catch (_) {}
+        if (S.privKey && S.net) S.net.send({
+          t: 'KEY_RES', from: S.ident.id, to: p.from, mid: C.uuid(), ts: Date.now(),
+          pubB64: S.ident.pubB64, gwFrom: S.net.activeUrl || ''
+        });
+        return;
+      }
+      if (S.requests.some(r => r.id === p.from)) return;
+      try {
+        await C.importPublicKey(p.pubB64);
+        const fp = await C.fingerprint(p.pubB64);
+        S.requests.push({ mid: p.mid, id: p.from, pubB64: p.pubB64, fp, gwFrom: p.gwFrom || '', ts: Date.now() });
+        if (S.requests.length > 50) S.requests.shift();
+        await persistRequests();
+        toast(`收到 ${p.from} 的好友申请，请同意后建立会话`);
+        modal('modal-requests', true);
+      } catch (_) { /* 无效公钥直接忽略 */ }
+      return;
+    }
+
+    if (p.t === 'KEY_SHARE') {
+      try {
+        const c = await saveContact({ id: p.from, pubB64: p.pubB64, gateway: p.gwFrom });
+        toast(`对方已同步公钥：${c.name} · 指纹 ${c.fp.slice(0,8)}`);
+        renderMessages();
+      } catch (_) { toast('对方公钥无效'); }
+      return;
+    }
+
+    if (p.t === 'KEY_RES') {
+      try {
+        const c = await saveContact({ id: p.from, pubB64: p.pubB64, gateway: p.gwFrom });
+        const before = S.requests.length;
+        S.requests = S.requests.filter(r => r.id !== p.from);
+        if (before !== S.requests.length) await persistRequests();
+        toast(`对方已同意好友申请：${c.name} · 指纹 ${c.fp.slice(0,8)}`);
+        renderMessages();
+      } catch (_) { toast('对方公钥无效'); }
+      return;
+    }
+
+    if (p.t === 'KEY_REJECT') {
+      toast('对方拒绝了你的好友申请：' + p.from);
+      return;
+    }
+
+    if (p.t === 'ACK') {
+      const i = S.messages.findIndex(m => m.msgId === p.mid);
+      if (i >= 0 && S.messages[i].status !== 'acked') {
+        S.messages[i].status = 'acked';
+        delete S.messages[i].sendEnv; // 送达后清除重发密文，减少本地占用
+        await DB.putMessage(S.messages[i]);
+        renderContacts();
+        if (S.activePeer === p.from) renderMessages();
+      }
+      return;
+    }
+
+    if (p.t === 'REVOKE_ACK') {
+      const i = S.messages.findIndex(m => m.dir === 'out' && m.status === 'revoking' && m.revokeMid === p.mid);
+      if (i >= 0) {
+        await dropMessage(S.messages[i].msgId);
+        toast('对方已同步删除该消息');
+        renderContacts();
+        if (S.activePeer === p.from) renderMessages();
+      }
+      return;
+    }
+
+    if (p.t === 'REVOKE') {
+      try {
+        const plain = await C.openJSON(p.ct, S.privKey);
+        if (plain && typeof plain.targetMid === 'string' && plain.targetMid.length >= 16) {
+          const i = S.messages.findIndex(m => m.msgId === plain.targetMid && m.peerId === p.from && m.dir === 'in');
+          if (i >= 0) await dropMessage(plain.targetMid);
+          await addLocalNotice(p.from, '对方撤回了一条消息', plain.targetMid);
+          S.net.send({ t: 'REVOKE_ACK', from: S.ident.id, to: p.from, mid: p.mid, ts: Date.now() });
+          if (S.activePeer === p.from) renderMessages();
+          renderContacts();
+        }
+      } catch (_) { /* 无法解析撤销指令 */ }
+      return;
+    }
+
+    if (p.t === 'MSG') {
+      // 若撤销指令先到、消息后到（乱序/重发），丢弃该密文但仍回执
+      if (isRevoked(p.mid)) {
+        S.net.send({ t: 'ACK', from: S.ident.id, to: p.from, mid: p.mid, ts: Date.now() });
+        return;
+      }
+      const rec = {
+        msgId: p.mid, peerId: p.from, dir: 'in',
+        env: p.ct, ts: p.ts || Date.now(), status: 'ok'
+      };
+      try {
+        await DB.putMessage(rec);
+      } catch (_) { return; }
+      S.messages.push(rec);
+      if (S.privKey) {
+        try {
+          S.plainCache.set(p.mid, await C.openJSON(p.ct, S.privKey));
+          S.net.send({ t: 'ACK', from: S.ident.id, to: p.from, mid: p.mid, ts: Date.now() });
+        } catch (_) { /* 密文无法解开 */ }
+      }
+      if (S.activePeer === p.from) {
+        renderMessages();
+      } else {
+        S.unread.set(p.from, (S.unread.get(p.from) || 0) + 1);
+        renderContacts();
+        toast('收到来自 ' + p.from + ' 的加密消息');
+      }
+    }
+  }
+
+  // ---------- 消息渲染与发送 ----------
+  async function getPlain(rec) {
+    if (S.plainCache.has(rec.msgId)) return S.plainCache.get(rec.msgId);
+    if (!S.privKey) return null;
+    try {
+      const p = await C.openJSON(rec.env, S.privKey);
+      S.plainCache.set(rec.msgId, p);
+      return p;
+    } catch (_) { return null; }
+  }
+
+  // ---------- 明文复制与导出（用户主动触发，离开应用加密保护前明确提醒） ----------
+  function fileStamp(ts) {
+    const d = new Date(ts);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  }
+  function safeName(name) {
+    return String(name || '').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 80) || '';
+  }
+  function sizeLabel(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+  function buildPlainFile(plain, rec) {
+    const stamp = fileStamp(rec.ts);
+    const fallbackMime = plain.kind === 'image' ? 'image/png' : plain.kind === 'video' ? 'video/mp4' : 'application/octet-stream';
+    const fallbackExt = plain.kind === 'image' ? 'png' : plain.kind === 'video' ? 'mp4' : 'bin';
+    const mime = plain.mime || fallbackMime;
+    const ext = (safeName(plain.name || '').match(/\.([a-zA-Z0-9]{1,8})$/) || [])[1] || fallbackExt;
+    const bytes = C.unb64(plain.data || '');
+    return {
+      blob: new Blob([bytes], { type: mime }),
+      filename: safeName(plain.name) || `cxk-${plain.kind}-${stamp}.${ext}`,
+      mime
+    };
+  }
+  async function copyPlain(plain, rec) {
+    try {
+      if (plain.kind === 'text') {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(plain.text);
+        } else {
+          const ta = el('textarea'); ta.value = plain.text;
+          ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.append(ta); ta.select();
+          document.execCommand('copy'); ta.remove();
+        }
+      } else {
+        if (!navigator.clipboard || typeof ClipboardItem === 'undefined') throw new Error('unsupported');
+        const f = buildPlainFile(plain, rec);
+        await navigator.clipboard.write([new ClipboardItem({ [f.mime]: f.blob })]);
+      }
+      toast('已复制明文到剪贴板，请自行保证数据安全');
+    } catch (_) {
+      toast(plain.kind === 'text' ? '复制失败，请手动选择文本' : '当前浏览器不支持复制此媒体，请改用「保存本地」');
+    }
+  }
+  function askSavePlain(plain, rec) {
+    if (plain.kind === 'text') return; // 文本仅支持复制，不导出文件
+    const f = buildPlainFile(plain, rec);
+    S.export = f;
+    $('save-file-name').textContent = f.filename;
+    modal('modal-save-warn', true);
+  }
+  function confirmSavePlain() {
+    const f = S.export;
+    S.export = null;
+    modal('modal-save-warn', false);
+    if (!f) return;
+    const url = URL.createObjectURL(f.blob);
+    const a = el('a');
+    a.href = url; a.download = f.filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    toast('已解密保存到本地（明文），请自行保证数据安全');
+  }
+
+  async function renderMessages() {
+    const box = $('msg-list');
+    box.innerHTML = '';
+    if (!S.activePeer) return;
+    const c = S.contacts.get(S.activePeer);
+    $('chat-name').textContent = c ? c.name : S.activePeer;
+    $('chat-sub').textContent = S.activePeer +
+      (c && c.fp ? ' · 指纹 ' + c.fp.slice(0, 8) : '') +
+      (isOnline(S.activePeer) ? ' · 在线' : ' · 离线');
+
+    const list = S.messages.filter(m => m.peerId === S.activePeer && m.status !== 'revoking');
+    for (const rec of list) {
+      if (rec.dir === 'sys') {
+        box.append(el('div', 'sys-msg', rec.text));
+        continue;
+      }
+      const plain = await getPlain(rec);
+      const row = el('div', 'msg-row ' + (rec.dir === 'out' ? 'out' : 'in'));
+      const bubble = el('div', 'msg-bubble');
+      if (!plain) {
+        bubble.textContent = '🔒 加密消息（解锁私钥后查看）';
+      } else if (plain.kind === 'text') {
+        bubble.textContent = plain.text;
+      } else if (plain.kind === 'image' || plain.kind === 'video') {
+        const media = el('div', 'msg-media');
+        const src = `data:${plain.mime || 'application/octet-stream'};base64,${plain.data}`;
+        if (plain.kind === 'image') {
+          const img = el('img'); img.src = src; img.alt = plain.name || '加密图片';
+          media.append(img);
+        } else {
+          const v = el('video'); v.src = src; v.controls = true; v.playsInline = true;
+          media.append(v);
+        }
+        bubble.append(media);
+        bubble.append(el('span', 'contact-id', '🔒 ' + (plain.name || (plain.kind === 'image' ? '图片' : '视频'))));
+      } else if (plain.kind === 'file') {
+        const card = el('div', 'file-card');
+        card.append(el('span', 'file-icon', '📄'));
+        const info = el('div', 'file-info');
+        info.append(el('div', 'file-name', plain.name || '加密文件'));
+        info.append(el('div', 'file-meta', sizeLabel(plain.size || (C.unb64(plain.data || '').length)) + (plain.mime ? ' · ' + plain.mime : '')));
+        card.append(info);
+        bubble.append(card);
+        bubble.append(el('span', 'contact-id', '🔒 ' + (plain.name || '加密文件')));
+      } else {
+        bubble.textContent = '[不支持的消息类型]';
+      }
+      row.append(bubble);
+      const status = rec.dir === 'out'
+        ? (rec.status === 'acked' ? '已送达'
+          : rec.status === 'pending' ? (isOnline(rec.peerId)
+            ? '已发出 · 等待对方确认（本机留存自动补发）'
+            : '对方不在线 · 消息先留存本地，等对方上线后会自动补发')
+          : '已加密发出')
+        : '已解密';
+      row.append(el('div', 'msg-meta', `${timeStr(rec.ts)} · ${status}`));
+
+      const acts = el('div', 'msg-actions');
+      if (plain) {
+        if (plain.kind !== 'file') {
+          const cp = el('button', 'msg-act export', plain.kind === 'text' ? '复制' : '复制媒体');
+          cp.title = '复制解密后的明文到剪贴板，请自行保证数据安全';
+          cp.onclick = () => copyPlain(plain, rec);
+          acts.append(cp);
+        }
+        if (plain.kind !== 'text') {
+          const sv = el('button', 'msg-act export', '保存本地');
+          sv.title = '将解密后的文件/图片/视频保存到本机，请自行保证数据安全';
+          sv.onclick = () => askSavePlain(plain, rec);
+          acts.append(sv);
+        }
+      }
+      const left = RECALL_WINDOW - (Date.now() - rec.ts);
+      if (rec.dir === 'out' && rec.status === 'pending') {
+        const b = el('button', 'msg-act cancel', '取消发送');
+        b.onclick = () => deleteMessageLocal(rec.msgId, '已取消该条待发消息');
+        acts.append(b);
+      }
+      if (rec.dir === 'out' && left > 0) {
+        const b = el('button', 'msg-act recall', `撤销 ${countdown(left)}`);
+        b.title = '2 分钟内可撤销：通知对方客户端删除其本地副本，无法阻止对方已查看或截图';
+        b.onclick = () => recallMessage(rec);
+        acts.append(b);
+      }
+      if (rec.status === 'acked' || rec.dir === 'in') {
+        const b = el('button', 'msg-act', '删除本机');
+        b.title = '仅删除你自己设备上的记录，不影响对方设备';
+        b.onclick = () => deleteMessageLocal(rec.msgId, '已删除本机记录（不影响对方设备）');
+        acts.append(b);
+      }
+      if (acts.children.length) row.append(acts);
+      box.append(row);
+    }
+    updatePendingBanner();
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function updatePendingBanner() {
+    const banner = $('pending-banner');
+    if (!banner) return;
+    const n = S.messages.filter(m => m.dir === 'out' && m.status === 'pending' && m.peerId === S.activePeer).length;
+    banner.classList.toggle('hidden', n === 0);
+    if (n > 0) {
+      if (isOnline(S.activePeer)) {
+        $('pending-banner-text').textContent = `${n} 条消息已加密发出，等待对方确认；未确认前留存本机并自动补发`;
+      } else {
+        $('pending-banner-text').textContent = n > 1
+          ? `对方不在线，${n} 条消息先留存本地，等对方上线后会自动补发`
+          : '对方不在线，消息先留存本地，等对方上线后会自动补发';
+      }
+      $('btn-cancel-pending').textContent = `一键取消未发送 (${n})`;
+    }
+  }
+
+  /** 删除/取消消息：仅作用于本机，网关不存数据，对方设备不受影响 */
+  async function deleteMessageLocal(msgId, tip) {
+    await dropMessage(msgId);
+    renderMessages();
+    renderContacts();
+    if (tip) toast(tip);
+  }
+
+  /** 一键取消当前会话全部未发送（本机排队）消息 */
+  async function cancelPending(peerId = S.activePeer) {
+    const list = S.messages.filter(m => m.dir === 'out' && m.status === 'pending' && (!peerId || m.peerId === peerId));
+    if (!list.length) { toast('没有未发送的消息'); return; }
+    for (const m of list) await dropMessage(m.msgId);
+    await addLocalNotice(peerId || list[0].peerId, `已取消 ${list.length} 条未发送消息`);
+    renderMessages();
+    renderContacts();
+    toast(`已取消 ${list.length} 条未发送消息`);
+  }
+
+  /** 2 分钟内撤销已发送消息：向对方发送加密撤销指令，令其客户端删除本地副本 */
+  async function recallMessage(rec) {
+    const left = RECALL_WINDOW - (Date.now() - rec.ts);
+    if (left <= 0) { toast('超过 2 分钟，无法撤销；可删除本机记录'); renderMessages(); return; }
+    const c = S.contacts.get(rec.peerId);
+    if (!c) { toast('好友公钥不存在'); return; }
+    try {
+      const revokeMid = C.uuid();
+      const ts = Date.now();
+      const ct = await C.sealJSON({ action: 'REVOKE', targetMid: rec.msgId }, c.pubB64);
+      rec.status = 'revoking';
+      rec.revokeMid = revokeMid;
+      rec.revokeEnv = ct;
+      rec.revokedAt = ts;
+      delete rec.env;
+      delete rec.sendEnv;
+      S.plainCache.delete(rec.msgId);
+      await DB.putMessage(rec);
+      await addLocalNotice(rec.peerId, '你撤回了一条消息', rec.msgId);
+      if (S.net && S.net.online) {
+        S.net.send({ t: 'REVOKE', from: S.ident.id, to: rec.peerId, mid: revokeMid, ts, ct });
+      }
+      renderMessages();
+      renderContacts();
+      toast(isOnline(rec.peerId) ? '已撤销，正在通知对方删除本地副本' : '已撤销，对方上线后将自动删除其本地副本');
+    } catch (e) { toast('撤销失败：' + e.message); }
+  }
+
+  async function sendPayload(plainObj) {
+    const peerId = S.activePeer;
+    const c = S.contacts.get(peerId);
+    if (!c) { toast('请先添加对方为好友'); return; }
+    try {
+      const env = await C.sealJSON(plainObj, c.pubB64);
+      const selfEnv = await C.sealJSON(plainObj, S.ident.pubB64);
+      const mid = C.uuid();
+      const ts = Date.now();
+      const sent = (S.net && S.net.online)
+        ? S.net.send({ t: 'MSG', from: S.ident.id, to: peerId, mid, ts, ct: env })
+        : 0;
+      // 未收到 ACK 前，密文在发送方本机排队并自动重发；网关始终零存储
+      const rec = { msgId: mid, peerId, dir: 'out', env: selfEnv, sendEnv: env, ts, status: 'pending' };
+      S.messages.push(rec);
+      S.plainCache.set(mid, plainObj);
+      await DB.putMessage(rec);
+      renderMessages();
+      renderContacts();
+      if (sent) probePeer(peerId);
+      if (!S.settings.gateways.length) {
+        toast('至少配置一个网关才能通讯，请到「我的」添加转发网关');
+      } else if (!sent || !isOnline(peerId)) {
+        toast('对方不在线，消息先留存本地，等对方上线后会自动补发');
+      } else {
+        // 发送时在线则不误报；若 3.5 秒后已被探测判定离线，再提示（此时状态也已同步变离线）
+        setTimeout(() => {
+          const cur = S.messages.find(m => m.msgId === mid);
+          if (cur && cur.status === 'pending' && S.activePeer === peerId && !isOnline(peerId) && S.settings.gateways.length) {
+            S.uiSig = '';
+            renderContacts();
+            renderMessages();
+            toast('对方不在线，消息先留存本地，等对方上线后会自动补发');
+          }
+        }, 3500);
+      }
+    } catch (e) {
+      toast('加密失败：' + e.message);
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1]);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(blob);
+    });
+  }
+
+  async function handleAttachment(file, kind) {
+    if (!S.activePeer) { toast('请先选择会话'); return; }
+    if (!file) return;
+    const label = kind === 'image' ? '图片' : kind === 'video' ? '视频' : '文件';
+    if (file.size > MAX_ATTACHMENT) {
+      toast(`${label}超过 200 MB 上限（当前 ${sizeLabel(file.size)}），无法发送`);
+      return;
+    }
+    const gwMax = Math.min(200, Math.max(1, Number(S.gwLimit.maxFileMB) || 20));
+    if (file.size > gwMax * 1024 * 1024) {
+      $('limit-file-name').textContent = file.name || label;
+      $('limit-file-size').textContent = sizeLabel(file.size);
+      $('limit-max-mb').textContent = gwMax + ' MB';
+      $('limit-reason').textContent = S.gwLimit.limitReason || DEFAULT_LIMIT_REASON;
+      modal('modal-limit-warn', true);
+      return;
+    }
+    try {
+      const data = await blobToBase64(file);
+      await sendPayload({ kind, name: file.name || (label + '.bin'), mime: file.type || 'application/octet-stream', size: file.size, data });
+    } catch (e) { toast('文件读取失败：' + e.message); }
+  }
+
+  // ---------- 界面导航 ----------
+  function setTab(tab) {
+    S.tab = tab;
+    $('workspace').dataset.tab = tab;
+    document.querySelectorAll('.side-tab,.bn-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    $('workspace').classList.remove('chat-open');
+    $('chat-empty').classList.toggle('hidden', tab === 'me' || !!S.activePeer);
+    $('chat-view').classList.toggle('hidden', tab === 'me' || !S.activePeer);
+    $('me-view').classList.toggle('hidden', tab !== 'me');
+    if (tab === 'me') renderMe();
+  }
+
+  function openChat(id) {
+    S.activePeer = id;
+    S.unread.delete(id);
+    $('workspace').classList.add('chat-open');
+    $('chat-view').classList.remove('hidden');
+    $('chat-empty').classList.add('hidden');
+    $('msg-input').focus();
+    probePeer(id);
+    renderContacts();
+    renderMessages();
+  }
+
+  function backFromChat() {
+    S.activePeer = null;
+    $('workspace').classList.remove('chat-open');
+    $('chat-view').classList.add('hidden');
+    $('chat-empty').classList.remove('hidden');
+    renderContacts();
+  }
+
+  async function copyMyId() {
+    if (!S.ident) return;
+    try { await navigator.clipboard.writeText(S.ident.id); toast('我的 ID 已复制：' + S.ident.id); }
+    catch (_) { toast('我的 ID：' + S.ident.id); }
+  }
+
+  // ---------- 我的 ----------
+  async function renderMe() {
+    if (!S.ident) return;
+    const fp = await C.fingerprint(S.ident.pubB64);
+    $('me-id').textContent = S.ident.id;
+    $('hdr-my-id').textContent = S.ident.id;
+    $('empty-my-id').textContent = S.ident.id;
+    $('hdr-fp').textContent = '指纹 ' + fp.slice(0, 8);
+    $('me-fp').textContent = fp;
+    $('me-created').textContent = dateStr(S.ident.createdAt);
+    const locked = S.ident.privStore.mode === 'locked';
+    $('me-lock-state').textContent = locked ? '二次密码已启用' : '未设置二次密码 · 建议设置';
+    $('pwd-advice-inline').textContent = locked
+      ? '⚠ 二次密码不保存、不上传，丢失将无法找回，本地私钥将永久无法解密。'
+      : '⚠ 建议设置二次密码，防止设备丢失导致聊天信息泄露；二次密码丢失将无法找回，请务必妥善保存。';
+    const isFounder = !!S.ident.founder || S.ident.id === FOUNDER_ID;
+    $('btn-admin').classList.toggle('hidden', !isFounder);
+    $('admin-card').classList.toggle('hidden', !isFounder);
+    renderGateways();
+    renderGatewayLimit();
+  }
+
+  function renderGateways() {
+    const box = $('gateway-list');
+    const sum = $('gw-summary');
+    if (!box || !S.settings) return;
+    box.innerHTML = '';
+    const list = S.settings.gateways.map(url => {
+      const c = S.net ? S.net.conns.get(url) : null;
+      return {
+        url, ok: !!(c && c.ok),
+        gw: c && c.gw ? c.gw : '',
+        latency: c && c.latency ? c.latency : 0,
+        active: !!(S.net && c && c.ok && S.net.activeUrl === url)
+      };
+    });
+    for (const item of list) {
+      const row = el('div', 'gateway-item' + (item.ok ? '' : ' offline'));
+      if (item.active) row.append(el('span', 'gw-primary', '主用'));
+      row.append(el('span', 'gurl', item.url));
+      if (item.gw) row.append(el('span', 'gw-tag', item.gw));
+      row.append(el('span', 'gw-latency', item.ok ? item.latency + ' ms' : '--'));
+      row.append(el('span', 'cxk-badge ' + (item.ok ? 'on' : 'off'), item.ok ? '在线' : '离线'));
+      const del = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm', '×');
+      del.title = '移除此网关';
+      del.onclick = async () => {
+        S.settings.gateways = S.settings.gateways.filter(u => u !== item.url);
+        await DB.setKV('settings', S.settings);
+        if (S.net) S.net.setGateways(S.settings.gateways);
+        renderNetStatus(S.settings.gateways.map(u => {
+          const c = S.net ? S.net.conns.get(u) : null;
+          return { url: u, ok: !!(c && c.ok), gw: c ? c.gw : '', latency: c ? c.latency : 0, active: !!(S.net && S.net.activeUrl === u) };
+        }));
+      };
+      row.append(del);
+      box.append(row);
+    }
+    const ok = list.filter(x => x.ok);
+    const off = list.filter(x => !x.ok);
+    if (!list.length) {
+      sum.className = 'gw-summary warn';
+      sum.textContent = '至少配置一个网关才能通讯，请在下方添加 ws:// 或 wss:// 转发网关。';
+    } else if (!ok.length) {
+      sum.className = 'gw-summary warn';
+      sum.textContent = `全部网关离线，至少有一个网关在线才能通讯。不在线网关：${off.map(x => x.url).join('、')}`;
+    } else {
+      const active = list.find(x => x.active) || ok[0];
+      sum.className = 'gw-summary';
+      sum.textContent = `自动选用可用网关：${active.url}${active.gw ? '（' + active.gw + '）' : ''} · ${active.latency} ms` +
+        (off.length ? `；不在线网关：${off.map(x => x.url).join('、')}` : '；全部网关在线');
+    }
+  }
+
+  function syncGatewayLimit(info) {
+    if (!info) return;
+    const next = { ...S.gwLimit };
+    if (Number(info.maxFileMB) >= 1 && Number(info.maxFileMB) <= 200) next.maxFileMB = Math.round(Number(info.maxFileMB));
+    if (Number(info.maxClientMB)) next.maxClientMB = Number(info.maxClientMB);
+    if (typeof info.limitReason === 'string' && info.limitReason.trim()) next.limitReason = info.limitReason.trim();
+    S.gwLimit = next;
+    renderGatewayLimit();
+  }
+
+  function renderGatewayLimit() {
+    const g = S.gwLimit;
+    const text = `当前网关单文件/图片/视频上限：${g.maxFileMB} MB（应用硬上限 ${g.maxClientMB} MB）\n限制原因：${g.limitReason}`;
+    const info = $('gw-limit-info');
+    if (info) info.textContent = text;
+    const admin = $('admin-gw-config');
+    if (admin) admin.textContent = text;
+    const isFounder = !!(S.ident && (S.ident.founder || S.ident.id === FOUNDER_ID));
+    const editor = $('gw-founder-config');
+    if (editor) editor.classList.toggle('hidden', !isFounder);
+    if (isFounder) {
+      if (document.activeElement !== $('gw-max-mb')) $('gw-max-mb').value = String(g.maxFileMB);
+      if (document.activeElement !== $('gw-reason')) $('gw-reason').value = g.limitReason;
+    }
+  }
+
+  async function saveGatewayConfig() {
+    const mb = Number($('gw-max-mb').value);
+    const reason = $('gw-reason').value.trim();
+    const pass = $('gw-pass-input').value;
+    if (!Number.isFinite(mb) || mb < 1 || mb > 200) { $('gw-pass-msg').textContent = '上限须为 1~200 MB'; return; }
+    if (!pass) { $('gw-pass-msg').textContent = '请输入创世口令'; return; }
+    const urls = [...new Set(S.settings.gateways.map(statsUrl).filter(Boolean))];
+    if (!urls.length) { $('gw-pass-msg').textContent = '请至少配置一个在线网关'; return; }
+    // 并发 + 单网关超时：任一网关不可达（拒绝连接/丢包黑洞）都不会拖慢其余网关的状态刷新
+    const results = await Promise.all(urls.map(async base => {
+      try {
+        const r = await fetch(base.replace(/\/stats$/, '/config'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-cxk-founder-pass': pass },
+          body: JSON.stringify({ pass, maxFileMB: mb, limitReason: reason }),
+          signal: AbortSignal.timeout(4000)
+        });
+        const j = await r.json();
+        if (r.ok && j.ok) { syncGatewayLimit(j); return { ok: true }; }
+        return { ok: false, err: j.msg || ('HTTP ' + r.status) };
+      } catch (e) {
+        return { ok: false, err: e && e.name === 'TimeoutError' ? '网关响应超时' : (e.message || '网络错误') };
+      }
+    }));
+    const okCount = results.filter(x => x.ok).length;
+    const lastErr = (results.find(x => !x.ok) || {}).err || '';
+    $('gw-pass-input').value = '';
+    $('gw-pass-msg').textContent = '';
+    modal('modal-gw-pass', false);
+    if (okCount) {
+      await fetchGatewayStats();
+      toast(`已将附件上限 ${mb} MB 与原因说明同步到 ${okCount} 个网关`);
+    } else toast('配置失败：' + lastErr);
+  }
+
+  async function addGateway() {
+    const url = $('gw-input').value.trim();
+    if (!/^wss?:\/\/[^\s:]+(:\d+)?\/?$/i.test(url)) { toast('请输入合法的 ws:// 或 wss:// 网关地址'); return; }
+    if (S.settings.gateways.includes(url)) { toast('网关已存在'); return; }
+    S.settings.gateways.push(url);
+    await DB.setKV('settings', S.settings);
+    if (S.net) S.net.setGateways(S.settings.gateways);
+    $('gw-input').value = '';
+    renderGateways();
+    toast('已添加网关，正在连接');
+  }
+
+  // ---------- 后台统计与 Top5 网关 ----------
+  function statsUrl(url) {
+    try {
+      const u = new URL(url);
+      u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+      u.pathname = '/stats'; u.search = ''; u.hash = '';
+      return u.toString();
+    } catch (_) { return ''; }
+  }
+
+  async function fetchGatewayStats() {
+    const urls = [...new Set(S.settings.gateways.map(statsUrl).filter(Boolean))];
+    if (!urls.length) { S.adminStats = null; renderTop5(); renderAdmin(); return; }
+    // 并发 + 单网关超时：串行无超时的 fetch 在某个网关失联时会把统计/配置刷新卡住数十秒
+    const settled = await Promise.all(urls.map(async u => {
+      try {
+        const r = await fetch(u, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+        if (!r.ok) return null;
+        const j = await r.json();
+        return j && j.ok ? j : null;
+      } catch (_) { return null; }
+    }));
+    const ok = settled.filter(Boolean);
+    if (ok.length) {
+      ok.sort((a, b) => b.onlineGateways - a.onlineGateways || b.topGateways.length - a.topGateways.length);
+      S.adminStats = ok[0];
+      syncGatewayLimit(S.adminStats);
+    }
+    renderTop5();
+    if (!$('view-admin').classList.contains('hidden')) renderAdmin();
+  }
+
+  function startStatsLoop() {
+    stopStatsLoop();
+    fetchGatewayStats();
+    S.statsTimer = setInterval(fetchGatewayStats, 5000);
+  }
+  function stopStatsLoop() {
+    if (S.statsTimer) { clearInterval(S.statsTimer); S.statsTimer = null; }
+    if (S.adminTimer) { clearInterval(S.adminTimer); S.adminTimer = null; }
+  }
+
+  function renderTop5() {
+    const list = (S.adminStats && S.adminStats.topGateways) || [];
+    const render = box => {
+      if (!box) return;
+      box.innerHTML = '';
+      if (!list.length) { box.textContent = '暂无统计数据'; return; }
+      list.forEach((g, i) => {
+        const row = el('div', 'top5-row');
+        row.append(el('span', 'top5-rank', String(i + 1)));
+        row.append(el('span', 'top5-name', `${g.gw || '未知网关'}${g.addr ? ' · ' + g.addr : ''}`));
+        row.append(el('span', 'top5-count', (g.messages || 0) + ' 次'));
+        if (g.addr && !S.settings.gateways.includes(g.addr)) {
+          const add = el('button', 'cxk-btn cxk-btn-sm', '添加');
+          add.onclick = async () => {
+            S.settings.gateways.push(g.addr);
+            await DB.setKV('settings', S.settings);
+            if (S.net) S.net.setGateways(S.settings.gateways);
+            renderNetStatus(S.settings.gateways.map(u => {
+              const c = S.net ? S.net.conns.get(u) : null;
+              return { url: u, ok: !!(c && c.ok), gw: c ? c.gw : '', latency: c ? c.latency : 0, active: !!(S.net && S.net.activeUrl === u) };
+            }));
+            toast('已添加网关：' + g.addr);
+          };
+          row.append(add);
+        }
+        box.append(row);
+      });
+    };
+    render($('gw-top5'));
+    render($('admin-top5'));
+    const missing = list.filter(g => g.addr && !S.settings.gateways.includes(g.addr));
+    const tip = $('gw-top5-tip');
+    if (missing.length) {
+      $('gw-top5-tip-text').textContent = `有 ${missing.length} 个高频网关尚未配置，可一键设置以获得多网关冗余`;
+      tip.classList.remove('hidden');
+    } else tip.classList.add('hidden');
+  }
+
+  async function setupRecommendedGateways() {
+    const list = (S.adminStats && S.adminStats.topGateways) || [];
+    const missing = [...new Set(list.map(g => g.addr).filter(u => u && !S.settings.gateways.includes(u)))];
+    if (!missing.length) { toast('高频网关均已配置'); return; }
+    S.settings.gateways.push(...missing);
+    await DB.setKV('settings', S.settings);
+    if (S.net) S.net.setGateways(S.settings.gateways);
+    renderNetStatus(S.settings.gateways.map(u => {
+      const c = S.net ? S.net.conns.get(u) : null;
+      return { url: u, ok: !!(c && c.ok), gw: c ? c.gw : '', latency: c ? c.latency : 0, active: !!(S.net && S.net.activeUrl === u) };
+    }));
+    toast('已一键设置 ' + missing.length + ' 个推荐网关');
+  }
+
+  function renderAdmin() {
+    const s = S.adminStats;
+    if (!s) {
+      for (const id of ['stat-users', 'stat-msgs', 'stat-online-users', 'stat-online-gws']) $(id).textContent = '--';
+      $('admin-updated').textContent = '暂无可用网关统计，请至少连接一个网关';
+      return;
+    }
+    $('stat-users').textContent = String(s.totalUsers);
+    $('stat-msgs').textContent = String(s.messages);
+    $('stat-online-users').textContent = String(s.onlineUsers);
+    $('stat-online-gws').textContent = String(s.onlineGateways);
+    $('admin-updated').textContent = '最近更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }) + ' · 网关 ' + (s.self || '') + ' 聚合';
+  }
+
+  function openAdmin() {
+    if (!S.ident || (!S.ident.founder && S.ident.id !== FOUNDER_ID)) { toast('仅创世人可查看后台统计'); return; }
+    showView('admin');
+    fetchGatewayStats();
+    renderAdmin();
+    if (S.adminTimer) clearInterval(S.adminTimer);
+    S.adminTimer = setInterval(fetchGatewayStats, 3000);
+  }
+  function closeAdmin() {
+    if (S.adminTimer) { clearInterval(S.adminTimer); S.adminTimer = null; }
+    showView('main');
+    renderMe();
+  }
+
+  function setPassword() {
+    const p1 = $('pwd-new').value, p2 = $('pwd-confirm').value;
+    if (p1.length < 6) { $('pwd-msg').textContent = '密码至少 6 位'; return; }
+    if (p1 !== p2) { $('pwd-msg').textContent = '两次输入不一致'; return; }
+    if (!S.privRaw) { $('pwd-msg').textContent = '私钥未解锁'; return; }
+    $('pwd-msg').textContent = '';
+    S.pendingPwd = p1; // 仅内存暂存，确认后立刻清除
+    modal('modal-pwd-warn', true);
+  }
+
+  async function confirmSetPassword() {
+    const p1 = S.pendingPwd;
+    S.pendingPwd = null;
+    if (!p1 || !S.privRaw) { modal('modal-pwd-warn', false); return; }
+    try {
+      const blob = await C.protectPrivateKey(S.privRaw, p1);
+      S.ident.privStore = { mode: 'locked', blob };
+      await DB.setKV('identity', S.ident);
+      $('pwd-new').value = ''; $('pwd-confirm').value = '';
+      $('pwd-msg').textContent = '';
+      modal('modal-pwd-warn', false);
+      modal('modal-pwd-advice', false);
+      S.settings.pwdAdviceShown = true;
+      await DB.setKV('settings', S.settings);
+      renderMe();
+      toast('二次密码已设置，私钥已加密保护');
+    } catch (e) {
+      modal('modal-pwd-warn', false);
+      $('pwd-msg').textContent = '设置失败：' + e.message;
+    }
+  }
+
+  async function removePassword() {
+    if (S.ident.privStore.mode !== 'locked') { toast('当前未设置二次密码'); return; }
+    if (!S.privRaw) { toast('请先解锁私钥'); return; }
+    S.ident.privStore = { mode: 'plain', rawB64: C.b64(S.privRaw) };
+    await DB.setKV('identity', S.ident);
+    renderMe();
+    toast('已取消二次密码保护');
+  }
+
+  function lockNow() {
+    S.pendingPwd = null;
+    if (S.privRaw) { S.privRaw.fill(0); S.privRaw = null; }
+    S.privKey = null;
+    S.plainCache.clear();
+    S.probeAt.clear();
+    S.requests = [];
+    stopRetryLoop();
+    stopStatsLoop();
+    if (S.net) S.net.stop();
+    showView('unlock');
+    toast('私钥已从内存清除');
+  }
+
+  async function destroyAccount() {
+    S.pendingPwd = null;
+    const v = $('destroy-confirm').value.trim();
+    if (v !== '销毁') { toast('请输入「销毁」二字确认'); return; }
+    stopRetryLoop();
+    stopStatsLoop();
+    if (S.net) S.net.stop();
+    stopScan();
+    if (S.privRaw) { S.privRaw.fill(0); S.privRaw = null; }
+    S.privKey = null;
+    S.contacts.clear(); S.messages = []; S.plainCache.clear();
+    S.requests = []; S.blacklist = []; S.adminStats = null;
+    S.presence.clear(); S.probeAt.clear();
+    await DB.destroyEverything();
+    modal('modal-destroy', false);
+    showView('destroyed');
+    toast('本地私钥已永久销毁');
+  }
+
+  // ---------- 二维码 ----------
+  function inviteCode() {
+    const gw = encodeURIComponent(S.settings.gateways[0] || '');
+    return `CXK1:${S.ident.id}:${S.ident.pubB64}:${gw}`;
+  }
+
+  function parseInvite(str) {
+    const s = (str || '').trim();
+    if (s.startsWith('CXK1:')) {
+      const parts = s.split(':');
+      if (parts.length >= 3) {
+        return {
+          id: parts[1],
+          pubB64: parts[2],
+          gateway: parts[3] ? decodeURIComponent(parts[3]) : ''
+        };
+      }
+    }
+    try {
+      const j = JSON.parse(s);
+      if (j.id && j.pubB64) return { id: j.id, pubB64: j.pubB64, gateway: j.gateway || '' };
+    } catch (_) {}
+    throw new Error('无法识别的邀请码格式');
+  }
+
+  function renderMyQR() {
+    const code = inviteCode();
+    $('qr-code-text').value = code;
+    $('qr-id').textContent = S.ident.id;
+    const qr = qrcode(0, 'M'); // 自动选择版本，纠错 M
+    qr.addData(code);
+    qr.make();
+    const count = qr.getModuleCount();
+    const scale = Math.max(3, Math.min(6, Math.floor(320 / count)));
+    const quiet = 2;
+    const cv = $('qr-canvas');
+    cv.width = (count + quiet * 2) * scale;
+    cv.height = cv.width;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#FFD000';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.fillStyle = '#1A1304';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+    }
+  }
+
+  function stopScan() {
+    S.scan.running = false;
+    if (S.scan.timer) cancelAnimationFrame(S.scan.timer);
+    S.scan.timer = null;
+    if (S.scan.stream) {
+      for (const tr of S.scan.stream.getTracks()) tr.stop();
+      S.scan.stream = null;
+    }
+    $('scan-video').srcObject = null;
+    $('btn-scan-start').textContent = '开启摄像头';
+  }
+
+  async function startScan() {
+    if (S.scan.running) { stopScan(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('当前环境不支持摄像头，请改用邀请码或相册识别'); return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      S.scan.stream = stream;
+      const video = $('scan-video');
+      video.srcObject = stream;
+      await video.play();
+      S.scan.running = true;
+      $('btn-scan-start').textContent = '关闭摄像头';
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const tick = () => {
+        if (!S.scan.running) return;
+        if (video.readyState === video.HAVE_ENOUGH_DATA) {
+          canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+          ctx.drawImage(video, 0, 0);
+          const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          let code = null;
+          if (window.BarcodeDetector) {
+            // 异步 API 失败时静默退回 jsQR
+            if (!S.scan.detector) S.scan.detector = new BarcodeDetector({ formats: ['qr_code'] });
+            S.scan.detector.detect(canvas).then(barcodes => {
+              if (barcodes && barcodes[0]) onQRDetected(barcodes[0].rawValue);
+            }).catch(() => {});
+          }
+          if (window.jsQR) {
+            const r = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+            if (r) code = r.data;
+          }
+          if (code) { onQRDetected(code); return; }
+        }
+        S.scan.timer = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (e) {
+      toast('无法访问摄像头：' + e.message);
+    }
+  }
+
+  async function onQRDetected(text) {
+    try {
+      const info = parseInvite(text);
+      stopScan();
+      modal('modal-add', false);
+      await importInvite(info);
+      $('add-msg').textContent = '';
+      toast(`扫码成功：${info.id} · 请核对指纹`);
+    } catch (e) {
+      $('add-msg').textContent = '二维码不是有效的密聊名片';
+    }
+  }
+
+  async function scanImageFile(file) {
+    if (!file) return;
+    try {
+      const img = new Image();
+      img.src = URL.createObjectURL(file);
+      await new Promise((res, rej) => { img.onload = res; img.onerror = rej; });
+      const cv = document.createElement('canvas');
+      cv.width = img.width; cv.height = img.height;
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(0, 0, cv.width, cv.height);
+      const r = window.jsQR ? jsQR(d.data, d.width, d.height) : null;
+      URL.revokeObjectURL(img.src);
+      if (r) await onQRDetected(r.data);
+      else $('add-msg').textContent = '图片中未识别到二维码';
+    } catch (_) { $('add-msg').textContent = '图片读取失败'; }
+  }
+
+  // ---------- 事件绑定 ----------
+  function bind() {
+    $('btn-create-id').onclick = () => createIdentity(false);
+    $('btn-founder-entry').onclick = () => {
+      $('founder-pass').value = '';
+      $('founder-msg').textContent = '';
+      modal('modal-founder', true);
+    };
+    $('btn-founder-create').onclick = () => {
+      if ($('founder-pass').value.trim() !== FOUNDER_PASS) {
+        $('founder-msg').textContent = '创世口令不正确';
+        return;
+      }
+      createIdentity(true);
+    };
+    $('btn-requests').onclick = () => { renderRequests(); modal('modal-requests', true); };
+    $('btn-admin').onclick = openAdmin;
+    $('btn-open-admin').onclick = openAdmin;
+    $('btn-admin-back').onclick = closeAdmin;
+    $('btn-admin-refresh').onclick = () => { fetchGatewayStats(); renderAdmin(); };
+    $('btn-setup-top').onclick = setupRecommendedGateways;
+    $('btn-unlock').onclick = unlock;
+    $('unlock-pwd').addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
+    $('btn-lock-destroy').onclick = () => modal('modal-destroy', true);
+    $('btn-new-identity').onclick = async () => {
+      await DB.destroyEverything();
+      await DB.delKV('destroyed'); // 清除销毁标记，允许创建全新身份
+      await boot();
+    };
+
+    document.querySelectorAll('.side-tab,.bn-btn').forEach(b => {
+      b.onclick = () => setTab(b.dataset.tab);
+    });
+    $('btn-back').onclick = backFromChat;
+    $('btn-add-friend').onclick = () => { $('add-msg').textContent = ''; modal('modal-add', true); };
+    $('btn-empty-add').onclick = () => { $('add-msg').textContent = ''; modal('modal-add', true); };
+    $('btn-my-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
+    $('btn-show-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
+    document.querySelectorAll('.modal-close').forEach(b => {
+      b.onclick = () => { stopScan(); modal(b.closest('.cxk-modal-mask').id, false); };
+    });
+    document.querySelectorAll('.cxk-modal-mask').forEach(m => {
+      m.onclick = e => { if (e.target === m) { stopScan(); modal(m.id, false); } };
+    });
+
+    // 加好友分页
+    document.querySelectorAll('.seg').forEach(b => {
+      b.onclick = () => {
+        document.querySelectorAll('.seg').forEach(x => x.classList.toggle('active', x === b));
+        for (const k of ['scan', 'id', 'code']) $('add-' + k).classList.toggle('hidden', k !== b.dataset.add);
+        $('add-msg').textContent = '';
+        if (b.dataset.add !== 'scan') stopScan();
+      };
+    });
+    $('btn-scan-start').onclick = startScan;
+    $('scan-file').onchange = e => scanImageFile(e.target.files[0]);
+    $('btn-send-keyreq').onclick = async () => {
+      const id = $('add-id-input').value.trim().toLowerCase();
+      const name = $('add-id-name').value.trim();
+      if (!C.validId(id)) { $('add-msg').textContent = 'ID 必须为 10 位小写字母或数字'; return; }
+      if (id === S.ident.id) { $('add-msg').textContent = '不能添加自己'; return; }
+      if (!S.net || !S.net.online) {
+        $('add-msg').textContent = S.settings.gateways.length
+          ? '网关均未在线，无法发送密钥握手请求'
+          : '至少配置一个网关才能通讯，请先到「我的」添加转发网关';
+        return;
+      }
+      const sent = S.net.send({
+        t: 'KEY_REQ', from: S.ident.id, to: id, mid: C.uuid(), ts: Date.now(),
+        pubB64: S.ident.pubB64, gwFrom: S.net.activeUrl || ''
+      });
+      $('add-msg').textContent = '';
+      modal('modal-add', false);
+      toast(sent ? '好友申请已发出，需对方同意后才能建立会话' : '发送失败');
+    };
+    $('btn-import-code').onclick = async () => {
+      try {
+        const info = parseInvite($('add-code-input').value);
+        await importInvite(info);
+        $('add-code-input').value = '';
+        $('add-msg').textContent = '';
+        modal('modal-add', false);
+      } catch (e) { $('add-msg').textContent = e.message; }
+    };
+    $('btn-qr-copy').onclick = async () => {
+      await navigator.clipboard.writeText($('qr-code-text').value);
+      toast('邀请码已复制');
+    };
+
+    // 消息输入
+    $('msg-input').addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('btn-send').click(); }
+    });
+    $('btn-send').onclick = async () => {
+      const text = $('msg-input').value.trim();
+      if (!text) return;
+      $('msg-input').value = '';
+      await sendPayload({ kind: 'text', text });
+    };
+    $('file-image').onchange = e => { handleAttachment(e.target.files[0], 'image'); e.target.value = ''; };
+    $('file-video').onchange = e => { handleAttachment(e.target.files[0], 'video'); e.target.value = ''; };
+    $('file-any').onchange = e => { handleAttachment(e.target.files[0], 'file'); e.target.value = ''; };
+    $('btn-cancel-pending').onclick = () => cancelPending(S.activePeer);
+    $('btn-save-confirm').onclick = confirmSavePlain;
+
+    // 好友详情
+    $('btn-chat-info').onclick = () => {
+      const c = S.contacts.get(S.activePeer);
+      if (!c) return;
+      S.detailContact = c;
+      $('ci-id').textContent = c.id;
+      $('ci-name').textContent = c.name;
+      $('ci-fp').textContent = c.fp;
+      $('ci-gw').textContent = c.gateway || '未记录';
+      modal('modal-contact', true);
+    };
+    $('btn-ci-rename').onclick = async () => {
+      const c = S.detailContact;
+      if (!c) return;
+      const name = prompt('修改好友备注', c.name);
+      if (name && name.trim()) {
+        c.name = name.trim();
+        await DB.putContact(c);
+        renderContacts(); renderMessages();
+        $('ci-name').textContent = c.name;
+      }
+    };
+    $('btn-ci-block').onclick = async () => {
+      const c = S.detailContact;
+      if (!c) return;
+      modal('modal-contact', false);
+      await blockId(c.id, c.name);
+    };
+    $('btn-ci-del').onclick = async () => {
+      const c = S.detailContact;
+      if (!c) return;
+      if (!confirm('删除好友 ' + c.name + ' 及本地加密聊天记录？')) return;
+      await DB.delContact(c.id);
+      S.contacts.delete(c.id);
+      S.messages = S.messages.filter(m => m.peerId !== c.id);
+      for (const m of await DB.allMessages()) {
+        if (m.peerId === c.id) await DB.delMessage(m.msgId);
+      }
+      modal('modal-contact', false);
+      backFromChat();
+      renderContacts();
+      toast('已删除好友');
+    };
+
+    // 我的设置
+    $('hdr-my-id').onclick = copyMyId;
+    $('hdr-copy-id').onclick = copyMyId;
+    $('empty-copy-id').onclick = copyMyId;
+    $('btn-copy-id').onclick = copyMyId;
+    $('btn-copy-code').onclick = async () => { await navigator.clipboard.writeText(inviteCode()); toast('邀请码已复制'); };
+    $('btn-set-pwd').onclick = setPassword;
+    $('btn-pwd-confirm').onclick = confirmSetPassword;
+    $('btn-advice-set').onclick = () => {
+      modal('modal-pwd-advice', false);
+      setTab('me');
+      $('pwd-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('pwd-new').focus();
+    };
+    $('btn-advice-later').onclick = async () => {
+      S.settings.pwdAdviceShown = true;
+      await DB.setKV('settings', S.settings);
+      modal('modal-pwd-advice', false);
+    };
+    $('btn-remove-pwd').onclick = removePassword;
+    $('btn-lock-now').onclick = lockNow;
+    $('btn-goto-gateway').onclick = () => {
+      setTab('me');
+      $('gateway-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('gw-input').focus();
+    };
+    $('btn-add-gw').onclick = addGateway;
+    $('btn-block-id').onclick = async () => {
+      const id = $('blacklist-input').value.trim().toLowerCase();
+      if (await blockId(id)) $('blacklist-input').value = '';
+    };
+    $('blacklist-input').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-block-id').click(); });
+    $('btn-save-gw-config').onclick = () => {
+      $('gw-pass-msg').textContent = '';
+      $('gw-pass-input').value = '';
+      modal('modal-gw-pass', true);
+    };
+    $('btn-gw-pass-ok').onclick = saveGatewayConfig;
+    $('btn-limit-goto-config').onclick = () => {
+      modal('modal-limit-warn', false);
+      setTab('me');
+      $('gateway-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+    $('btn-destroy').onclick = () => { $('destroy-confirm').value = ''; modal('modal-destroy', true); };
+    $('btn-destroy-yes').onclick = destroyAccount;
+  }
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  bind();
+  boot();
+  // 仅供自动化测试（?test=1）直接校验附件上限逻辑，不参与正常用户界面
+  if (new URLSearchParams(location.search).get('test') === '1') {
+    window.__CXK_TEST__ = { handleAttachment, getLimit: () => ({ ...S.gwLimit }) };
+  }
+})();

@@ -1,0 +1,223 @@
+// 创想.密聊 · 转发网关 (Relay Gateway)
+// 出品：创想happy / 创想快客
+//
+// 只做底层密文包转发：不落盘、不建库、不缓存消息，全部状态仅在内存路由表中。
+// 零第三方依赖（标准库实现 HTTP + RFC6455 WebSocket + 网关互联）。
+//
+// 启动示例：
+//
+//	PORT=38602 NAME=gw1 PEERS=ws://127.0.0.1:38603 ./cxk-gateway
+//	PORT=38603 NAME=gw2 PEERS=ws://127.0.0.1:38602 ./cxk-gateway
+//
+// 环境变量：
+//
+//	PORT=38602        监听端口（默认 38602）
+//	HOST=0.0.0.0      监听地址（默认 0.0.0.0；仅本机用 127.0.0.1）
+//	NAME=gw-38602     网关名字（默认 gw-<PORT>）
+//	PEERS=ws://...    互联的对端网关，逗号分隔
+//	PUBLIC_URL=ws://183.129.231.254:38602  对外公布地址（用于 Top5 网关推荐/统计展示）
+//	MAX_FILE_MB=20    单文件/图片/视频上限（MB，1~200；客户端硬上限 200MB）
+//	LIMIT_REASON=...  限制原因说明（默认见 defaultLimitReason）
+//	ADMIN_PASS=CXK2027 创世人后台在线修改网关配置的口令
+//	DEBUG=1           打印路由调试日志
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// 默认原因说明（启动者可通过 LIMIT_REASON 或创世人后台在线修改）
+const defaultLimitReason = "由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关，私有网关仅限内部沟通，如果能够开放出去给世界使用，则表示莫大欢迎，宣扬我为人人、人人为我的，共建、共享开源精神"
+
+func envOr(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func writeJSON(w http.ResponseWriter, code int, obj any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(obj)
+}
+
+func main() {
+	log.SetFlags(0)
+
+	port := 38602
+	if p, err := strconv.Atoi(envOr("PORT", "38602")); err == nil && p > 1 && p < 65536 {
+		port = p
+	}
+	host := envOr("HOST", "0.0.0.0")
+	name := envOr("NAME", fmt.Sprintf("gw-%d", port))
+	adminPass := envOr("ADMIN_PASS", "CXK2027")
+	maxMB := 20
+	if v, err := strconv.Atoi(envOr("MAX_FILE_MB", "20")); err == nil {
+		maxMB = v
+	}
+	reason := envOr("LIMIT_REASON", defaultLimitReason)
+	debug := os.Getenv("DEBUG") != ""
+
+	var peerURLs []string
+	for _, s := range strings.Split(envOr("PEERS", ""), ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			peerURLs = append(peerURLs, s)
+		}
+	}
+
+	// 对外公布地址：监听 0.0.0.0 时不能把 0.0.0.0 公布给客户端，可用 PUBLIC_URL 指定公网地址
+	pubHost := host
+	if pubHost == "0.0.0.0" || pubHost == "::" || pubHost == "" {
+		pubHost = "127.0.0.1"
+	}
+	selfURL := envOr("PUBLIC_URL", fmt.Sprintf("ws://%s:%d", pubHost, port))
+
+	h := newHub(name, selfURL, peerURLs, maxMB, reason, debug)
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,x-cxk-founder-pass")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			c, err := upgradeWS(w, r, h.cfg.maxFrameBytes)
+			if err != nil {
+				return
+			}
+			h.serveConn(c)
+			return
+		}
+
+		switch r.URL.Path {
+		case "/health":
+			writeJSON(w, http.StatusOK, h.health())
+			return
+		case "/stats":
+			writeJSON(w, http.StatusOK, h.aggregateStats())
+			return
+		case "/config":
+			if r.Method == http.MethodGet {
+				writeJSON(w, http.StatusOK, h.publicConfig())
+				return
+			}
+			if r.Method == http.MethodPost {
+				raw, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+				if err != nil || len(raw) > 4096 {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "msg": "请求体过大"})
+					return
+				}
+				var body map[string]any
+				dec := json.NewDecoder(strings.NewReader(string(raw)))
+				dec.UseNumber()
+				if len(strings.TrimSpace(string(raw))) > 0 {
+					if err := dec.Decode(&body); err != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "msg": "JSON 格式错误"})
+						return
+					}
+				}
+				if str(body["pass"]) != adminPass {
+					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "msg": "创世口令不正确"})
+					return
+				}
+				_, hasMB := body["maxFileMB"]
+				_, hasReason := body["limitReason"]
+				var mb int
+				if hasMB {
+					f, ok := toFloat(body["maxFileMB"])
+					if !ok || f < 1 || f > float64(maxClientMB) {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "msg": fmt.Sprintf("附件上限须为 1~%d MB", maxClientMB)})
+						return
+					}
+					mb = int(math.Round(f))
+				}
+				if msg := h.cfg.apply(hasMB, mb, hasReason, str(body["limitReason"])); msg != "" {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "msg": msg})
+					return
+				}
+				h.broadcastStats()
+				writeJSON(w, http.StatusOK, h.publicConfig())
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, "创想.密聊 转发网关 ["+name+"] · 仅内存转发 · 不存储任何数据\n")
+	})
+
+	srv := &http.Server{
+		Addr:              net.JoinHostPort(host, strconv.Itoa(port)),
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		log.Printf("[%s] 启动失败：%v", name, err)
+		os.Exit(1)
+	}
+
+	log.Printf("[%s] 转发网关启动 ws://%s:%d  (仅内存路由 / 零持久化)", name, host, port)
+	if len(peerURLs) > 0 {
+		log.Printf("[%s] 互联对端：%s", name, strings.Join(peerURLs, ", "))
+	}
+
+	go h.heartbeatLoop()
+	go h.statsLoop()
+	h.startPeers()
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("[%s] HTTP 服务异常：%v", name, err)
+		}
+	}()
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	<-sig
+
+	h.shutdown()
+	_ = srv.Close()
+	done := make(chan struct{})
+	go func() { h.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
+	log.Printf("[%s] 已退出，内存路由表已清空", name)
+}
+
+// toFloat 兼容 JSON number / 字符串数字（前端会把输入框值作为字符串发来）
+func toFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case float64:
+		return x, true
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		return f, err == nil
+	}
+	return 0, false
+}
