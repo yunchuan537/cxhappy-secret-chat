@@ -1048,7 +1048,7 @@ async function main() {
   const health = await waitHealth(GW1);
   const gwFiles = fs.readdirSync(path.join(ROOT, 'gateway')).filter(f => {
     const ext = path.extname(f).toLowerCase();
-    return fs.statSync(path.join(ROOT, 'gateway', f)).isFile() && ![ '.go', '.mod', '.sum', '.bat', '.sh', '.exe', '.json' ].includes(ext);
+    return fs.statSync(path.join(ROOT, 'gateway', f)).isFile() && ![ '.go', '.mod', '.sum', '.bat', '.sh', '.exe', '.json', '.syso' ].includes(ext);
   });
   check('网关零落盘（仅内存在线数）', health.storage === 'memory-only' && health.persistence === false && gwFiles.length === 0, JSON.stringify(health.stats));
 

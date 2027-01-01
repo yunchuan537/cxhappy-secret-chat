@@ -769,7 +769,8 @@
     const g = S.groups.get(gid);
     S.groups.delete(gid);
     for (const k of [...S.groupKeys.keys()]) if (k.startsWith(gid + ':')) S.groupKeys.delete(k);
-    S.goutbox = S.goutbox.filter(it => it.gid !== gid);
+    // 解散通知（disband）继续保留在待发队列：本群已销毁，但解散包仍需送达其他成员
+    S.goutbox = S.goutbox.filter(it => it.gid !== gid || it.kind === 'disband');
     const target = 'g:' + gid;
     S.unread.delete(target);
     const msgs = S.messages.filter(m => m.gid === gid);
@@ -786,13 +787,64 @@
     return g;
   }
 
+  /** 群主解散群聊：向全部其他成员发出 G_DISBAND（走待发队列，离线成员上线后补发），随后销毁本群 */
+  async function dissolveGroup(gid) {
+    const g = S.groups.get(gid);
+    if (!g) return false;
+    if (g.owner !== S.ident.id) { toast('仅群主可解散群聊'); return false; }
+    const name = g.name;
+    await removeGroupLocal(gid, ''); // disband 包不受本群清理影响
+    for (const m of g.members) {
+      if (m.id === S.ident.id) continue;
+      S.goutbox.push({ kind: 'disband', to: m.id, gid, oid: C.uuid(), lastSentAt: 0 });
+    }
+    await persistGoutbox();
+    await flushGroupOutbox();
+    toast('已解散群聊「' + name + '」：解散通知将送达全部成员，各自销毁本群记录');
+    return true;
+  }
+
+  /** 普通成员销毁会话 = 主动退群：尽力发出 G_LEAVE，随后销毁本群全部记录 */
+  async function leaveGroup(gid) {
+    const g = S.groups.get(gid);
+    if (!g) return false;
+    if (g.owner === S.ident.id) return dissolveGroup(gid);
+    const name = g.name;
+    if (S.net && S.net.online) {
+      S.net.send({ t: 'G_LEAVE', from: S.ident.id, mid: C.uuid(), ts: Date.now(), gid });
+    }
+    await removeGroupLocal(gid, '已退出群聊「' + name + '」并销毁本群全部记录');
+    return true;
+  }
+
+  /** 群主收到成员退群：移出成员并轮换群密钥，退群者无法读取之后的新消息 */
+  async function handleMemberLeave(gid, memberId) {
+    const g = S.groups.get(gid);
+    if (!g || g.owner !== S.ident.id) return;
+    const idx = g.members.findIndex(m => m.id === memberId);
+    if (idx < 0) return;
+    const left = g.members[idx];
+    const newEpoch = g.epoch + 1;
+    const rawKey = C.generateGroupKey();
+    g.members.splice(idx, 1);
+    g.epoch = newEpoch;
+    await addGroupKey(g, newEpoch, rawKey);
+    await persistGroups();
+    await distributeGroupKey(g, g.members.filter(m => m.id !== S.ident.id));
+    await addLocalNotice('g:' + gid, `${left.name || left.id} 已退出群聊；群密钥已轮换至第 ${newEpoch} 版，退群成员无法读取之后的新消息`);
+    flushGroupOutbox();
+    renderContacts();
+    if (S.detailGroup && S.detailGroup.gid === gid) renderGroupInfo();
+    if (S.activePeer === 'g:' + gid) renderMessages();
+  }
+
   /** 群聊待发队列：只存密文/密封信封，目标成员在线时自动补发并等待确认 */
   async function flushGroupOutbox() {
     if (!S.net || !S.net.online || !S.ident || !S.goutbox.length) return;
     const now = Date.now();
     for (const item of S.goutbox) {
       const online = isOnline(item.to);
-      const control = item.kind === 'invite' || item.kind === 'key';
+      const control = item.kind === 'invite' || item.kind === 'key' || item.kind === 'disband';
       // 控制类（邀请/密钥轮换）首次即使对端状态未明也尝试发出；其余仅在对方在线时发送
       if (!online && !(control && !item.lastSentAt)) continue;
       if (item.lastSentAt && now - item.lastSentAt < 5000) continue;
@@ -802,6 +854,7 @@
       else if (item.kind === 'key') pkt = { t: 'G_KEY', from: S.ident.id, to: item.to, mid: item.oid, gid: item.gid, epoch: item.epoch, ct: item.env };
       else if (item.kind === 'msg') pkt = { t: 'GMSG', from: S.ident.id, to: item.to, gid: item.gid, epoch: item.epoch, mid: item.mid, ts: item.ts, ct: item.ct };
       else if (item.kind === 'revoke') pkt = { t: 'G_REVOKE', from: S.ident.id, to: item.to, gid: item.gid, epoch: item.epoch, mid: item.rid, ts: item.ts, ct: item.ct };
+      else if (item.kind === 'disband') pkt = { t: 'G_DISBAND', from: S.ident.id, to: item.to, mid: item.oid, gid: item.gid };
       if (pkt) S.net.send(pkt);
     }
   }
@@ -1187,6 +1240,7 @@
       box.append(row);
     }
     $('gi-owner-tools').classList.toggle('hidden', !isOwner);
+    $('btn-gi-destroy').textContent = isOwner ? '解散群聊' : '退出群聊';
     if (isOwner) {
       const sel = $('group-invite-select');
       const prev = sel.value;
@@ -1413,6 +1467,7 @@
       else if (p.t === 'G_INVITE') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'invite', ts: Date.now() });
       else if (p.t === 'G_KEY') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'key', epoch: p.epoch, ts: Date.now() });
       else if (p.t === 'G_REVOKE') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'revoke', ts: Date.now() });
+      else if (p.t === 'G_DISBAND') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'disband', ts: Date.now() });
       return;
     }
     S.seenMids.add(p.mid);
@@ -1450,6 +1505,17 @@
       if (g && p.from === g.owner) await removeGroupLocal(g.gid, '你已被移出群聊「' + g.name + '」');
       return;
     }
+    if (p.t === 'G_DISBAND') {
+      // 群主解散：仅接受群主本人发出的解散包，销毁本群全部记录
+      const g = S.groups.get(p.gid);
+      if (g && p.from === g.owner) await removeGroupLocal(g.gid, '群主已解散群聊「' + g.name + '」，本群记录已销毁');
+      return;
+    }
+    if (p.t === 'G_LEAVE') {
+      // 成员主动退群：群主移出该成员并轮换群密钥
+      if (p.from && C.validId(p.from)) await handleMemberLeave(p.gid, p.from);
+      return;
+    }
     if (p.t === 'G_ACK') {
       const kind = p.kind || 'msg';
       const ackMid = p.ackMid || p.mid;
@@ -1469,6 +1535,8 @@
         await dropOutbox(it => it.kind === 'invite' && it.oid === ackMid && it.to === p.from);
       } else if (kind === 'key') {
         await dropOutbox(it => it.kind === 'key' && it.to === p.from && Number(it.epoch) === Number(p.epoch));
+      } else if (kind === 'disband') {
+        await dropOutbox(it => it.kind === 'disband' && it.oid === ackMid && it.to === p.from);
       }
       return;
     }
@@ -2112,8 +2180,16 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.1.0';
+  const WEB_VERSION = 'v1.2.0';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.2.0', date: '2027-01-01', note: '会话销毁 · 群聊退出与解散',
+      items: [
+        '会话详情支持销毁会话：好友会话一键销毁本地加密聊天记录（好友关系与公钥保留）',
+        '群聊销毁会话：普通成员退出群聊并销毁本群全部记录，群主自动轮换群密钥防退群者继续窃听',
+        '群主可解散群聊：解散通知（G_DISBAND）送达全部成员并各自销毁本群记录，离线成员上线后自动补发'
+      ]
+    },
     {
       version: 'v1.1.0', date: '2027-01-01', note: '表情包发送 · 网关上限动态展示',
       items: [
@@ -2900,6 +2976,38 @@
       backFromChat();
       renderContacts();
       toast('已删除好友');
+    };
+    // 销毁会话（好友）：仅销毁本地加密聊天记录，好友关系与公钥保留
+    $('btn-ci-destroy').onclick = async () => {
+      const c = S.detailContact;
+      if (!c) return;
+      if (!confirm(`销毁与 ${c.name} 的会话？将删除全部本地加密聊天记录（好友关系保留），此操作不可恢复。`)) return;
+      const msgs = S.messages.filter(m => m.peerId === c.id);
+      for (const m of msgs) {
+        S.plainCache.delete(m.msgId);
+        try { await DB.delMessage(m.msgId); } catch (_) {}
+      }
+      S.messages = S.messages.filter(m => m.peerId !== c.id);
+      S.unread.delete(c.id);
+      modal('modal-contact', false);
+      if (S.activePeer === c.id) backFromChat();
+      renderContacts();
+      toast('已销毁会话：与 ' + c.name + ' 的本地聊天记录已全部删除');
+    };
+    // 销毁会话（群聊）：普通成员=退出群聊并销毁本群记录；群主=解散群聊
+    $('btn-gi-destroy').onclick = async () => {
+      const g = S.detailGroup;
+      if (!g || !S.groups.has(g.gid)) return;
+      const isOwner = g.owner === S.ident.id;
+      if (isOwner) {
+        if (!confirm(`解散群聊「${g.name}」？解散通知将送达全部成员并各自销毁本群记录，此操作不可恢复。`)) return;
+        modal('modal-group', false);
+        await dissolveGroup(g.gid);
+      } else {
+        if (!confirm(`退出群聊「${g.name}」？将销毁本群全部聊天记录并通知群主轮换群密钥，此操作不可恢复。`)) return;
+        modal('modal-group', false);
+        await leaveGroup(g.gid);
+      }
     };
 
     // 我的设置

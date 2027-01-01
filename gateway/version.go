@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.1.0"
+	appVersion  = "v1.2.0"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,16 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.2.0",
+		Date:    "2027-01-01",
+		Note:    "会话销毁 · 群聊退出与解散",
+		Items: []string{
+			"会话详情支持销毁会话：好友会话一键销毁本地加密聊天记录（好友关系与公钥保留）",
+			"群聊销毁会话：普通成员退出群聊并销毁本群全部记录，群主自动轮换群密钥防退群者继续窃听",
+			"群主可解散群聊：解散通知（G_DISBAND）送达全部成员并各自销毁本群记录，离线成员上线后自动补发",
+		},
+	},
 	{
 		Version: "v1.1.0",
 		Date:    "2027-01-01",
