@@ -176,6 +176,9 @@ func main() {
 		}
 
 		switch r.URL.Path {
+		case "/version":
+			writeJSON(w, http.StatusOK, versionInfo())
+			return
 		case "/health":
 			writeJSON(w, http.StatusOK, h.health())
 			return

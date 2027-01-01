@@ -426,3 +426,9 @@
 
 /* 非安全上下文（HTTP）下自动启用内置 JS 加密引擎的说明 */
 .setup-engine-note { color: var(--cxk-yellow, #FFD000); opacity: .85; margin-top: 8px; }
+
+/* 帮助弹层：版本号与升级记录 */
+.help-changelog { margin: 8px 0; max-height: 220px; overflow: auto; font-size: 12.5px; line-height: 1.6; }
+.help-changelog .cl-item { padding: 6px 8px; border-left: 3px solid var(--cxk-yellow, #FFD000); background: rgba(0,0,0,.04); border-radius: 0 6px 6px 0; margin-bottom: 8px; }
+.help-changelog .cl-date { opacity: .65; font-size: 12px; }
+.help-changelog ul { margin: 4px 0 0; padding-left: 18px; opacity: .85; }

@@ -590,7 +590,7 @@ func (h *hub) aggregateStats() map[string]any {
 	}
 
 	return map[string]any{
-		"ok": true, "totalUsers": totalUsers, "messages": messages,
+		"ok": true, "totalUsers": totalUsers, "messages": messages, "version": appVersion,
 		"onlineUsers": len(onlineHashes), "onlineGateways": len(gateways),
 		"topGateways": top, "maxFileMB": outMax, "maxClientMB": maxClientMB,
 		"limitReason": outReason, "founder": founderID,
@@ -601,7 +601,7 @@ func (h *hub) aggregateStats() map[string]any {
 func (h *hub) health() map[string]any {
 	maxMB, reason, _ := h.cfg.snapshot()
 	return map[string]any{
-		"ok": true, "gw": h.name, "online": h.clientCount(), "peers": h.peerCount(),
+		"ok": true, "gw": h.name, "version": appVersion, "online": h.clientCount(), "peers": h.peerCount(),
 		"stats": map[string]int64{
 			"localDeliver": h.localDeliver.Load(),
 			"peerForward":  h.peerForward.Load(),
@@ -617,7 +617,7 @@ func (h *hub) publicConfig() map[string]any {
 	maxMB, reason, _ := h.cfg.snapshot()
 	return map[string]any{
 		"ok": true, "maxFileMB": maxMB, "maxClientMB": maxClientMB,
-		"limitReason": reason, "gateway": h.name,
+		"limitReason": reason, "gateway": h.name, "version": appVersion,
 	}
 }
 

@@ -304,7 +304,16 @@ cxk/
 
 ---
 
-## 十一、开源与共建
+## 十一、版本与升级记录 · 构件库
+
+- **版本号与升级记录是网关的一部分**：运行中的网关通过 `GET /version` 对外提供 `{app, version, releasedAt, changelog}`（`/health`、`/stats`、`/config` 也都带 `version` 字段）；仓库根目录的 `CHANGELOG.md` 与网关内置记录保持一致，客户端右上角「助」帮助弹层会自动拉取并展示当前版本与升级记录。
+- **构件库 `dist/`**：与源码同一提交、版本一致的编译产物，下载即用——
+  - 网关：`cxhappy-gateway-windows-amd64.exe`、`cxhappy-gateway-linux-amd64`、`cxhappy-gateway-linux-arm64`、`cxhappy-gateway-macos-amd64`、`cxhappy-gateway-macos-arm64`；
+  - App/网页：`cxhappy-web-v1.0.0.zip`（PWA 静态文件，任何静态服务器解压即用）、`cxhappy-app-debug-v1.0.0.apk`（Android 安装包，Debug 签名）；
+  - 用法详见 `dist/README.md`。
+- 重新出构件：网关在 `gateway/` 下 `GOOS=xxx GOARCH=yyy go build -ldflags "-s -w" -o ../dist/...`；App 见「九、App 版打包」。
+
+## 十二、开源与共建
 
 - 仓库：<https://github.com/yunchuan537/cxhappy-secret-chat>
 - 欢迎 Issue / PR：新的网关实现、更多平台打包（iOS/桌面）、隐私审计、文案与体验打磨都受欢迎。

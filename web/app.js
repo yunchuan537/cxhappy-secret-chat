@@ -1997,6 +1997,37 @@
     renderContacts();
   }
 
+  // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
+  const WEB_VERSION = 'v1.0.0';
+  const WEB_CHANGELOG = [
+    { version: 'v1.0.0', date: '2027-01-01', note: '首个公开版本', items: [] }
+  ];
+  function renderChangelog(entries) {
+    const box = $('help-changelog');
+    if (!box) return;
+    box.innerHTML = entries.map(e =>
+      `<div class="cl-item"><b class="cxk-mono">${e.version}</b> <span class="cl-date">${e.date || ''}</span>${e.note ? ' · ' + e.note : ''}` +
+      (e.items && e.items.length ? `<ul>${e.items.map(i => `<li>${i}</li>`).join('')}</ul>` : '') +
+      `</div>`
+    ).join('');
+  }
+  function renderHelpVersion() {
+    $('help-version').textContent = WEB_VERSION;
+    $('help-version-src').textContent = '本地';
+    renderChangelog(WEB_CHANGELOG);
+    // 版本与升级记录由网关提供（/version 属于网关的一部分）
+    const gw = (S.net && S.net.gateways && S.net.gateways[0]) || '';
+    if (!gw) return;
+    const httpUrl = gw.replace(/^ws(s?):\/\//, 'http$1://') + '/version';
+    fetch(httpUrl, { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error('http ' + r.status))))
+      .then(v => {
+        if (v && v.version) { $('help-version').textContent = v.version; $('help-version-src').textContent = '网关'; }
+        if (Array.isArray(v.changelog) && v.changelog.length) renderChangelog(v.changelog);
+      })
+      .catch(() => {});
+  }
+
   async function copyMyId() {
     if (!S.ident) return;
     try { await copyText(S.ident.id); toast('我的 ID 已复制：' + S.ident.id); }
@@ -2576,7 +2607,7 @@
     $('btn-self-chat-me').onclick = () => ensureSelfContact(true);
     $('btn-my-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
     $('btn-show-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
-    $('btn-help').onclick = () => modal('modal-help', true);
+    $('btn-help').onclick = () => { renderHelpVersion(); modal('modal-help', true); };
     $('btn-help-copy').onclick = async () => {
       const mail = '904053220@qq.com';
       try { await copyText(mail); toast('已复制：' + mail); }
