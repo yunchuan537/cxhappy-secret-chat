@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.2.1"
+	appVersion  = "v1.2.2"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,15 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.2.2",
+		Date:    "2027-01-01",
+		Note:    "图片大图查看 · 网关状态一键直达",
+		Items: []string{
+			"图片消息支持点击查看大图：全屏查看器，点击空白处/Esc/关闭按钮退出",
+			"右上角网关状态徽章可点击：一键跳转到网关配置，查看各网关在线状态与延迟、添加/移除网关",
+		},
+	},
 	{
 		Version: "v1.2.1",
 		Date:    "2027-01-01",

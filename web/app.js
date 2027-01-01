@@ -189,6 +189,25 @@
   }
   function uiConfirm(text, opts = {}) { return showDialog({ text, ...opts }); }
   function uiPrompt(text, defaultValue = '', opts = {}) { return showDialog({ input: defaultValue, ...opts }); }
+
+  // ---------- 图片查看器：点击消息图片查看大图 ----------
+  function openImageViewer(src, name) {
+    $('iv-img').src = src;
+    $('iv-name').textContent = name || '加密图片';
+    $('img-viewer').classList.remove('hidden');
+  }
+  function closeImageViewer() {
+    $('img-viewer').classList.add('hidden');
+    $('iv-img').src = '';
+    $('iv-name').textContent = '';
+  }
+  function bindImageViewer() {
+    $('iv-close').onclick = closeImageViewer;
+    $('img-viewer').onclick = e => { if (e.target === $('img-viewer') || e.target === $('iv-img')) closeImageViewer(); };
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !$('img-viewer').classList.contains('hidden')) closeImageViewer();
+    });
+  }
   function bindDialog() {
     $('dlg-ok').onclick = () => {
       const inp = $('dlg-input');
@@ -433,6 +452,8 @@
     const active = list.find(x => x.active && x.ok);
     const badge = $('badge-net');
     badge.classList.toggle('off', ok.length === 0);
+    badge.classList.add('clickable');
+    badge.title = '点击查看网关状态 · 添加/移除网关';
     badge.innerHTML = '';
     badge.append(el('span', 'cxk-dot'));
     let text;
@@ -1828,6 +1849,9 @@
         const src = `data:${plain.mime || 'application/octet-stream'};base64,${plain.data}`;
         if (plain.kind === 'image') {
           const img = el('img'); img.src = src; img.alt = plain.name || '加密图片';
+          img.title = '点击查看大图';
+          img.style.cursor = 'zoom-in';
+          img.onclick = () => openImageViewer(src, plain.name);
           media.append(img);
         } else {
           const v = el('video'); v.src = src; v.controls = true; v.playsInline = true;
@@ -2222,8 +2246,15 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.2.1';
+  const WEB_VERSION = 'v1.2.2';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.2.2', date: '2027-01-01', note: '图片大图查看 · 网关状态一键直达',
+      items: [
+        '图片消息支持点击查看大图：全屏查看器，点击空白处/Esc/关闭按钮退出',
+        '右上角网关状态徽章可点击：一键跳转到网关配置，查看各网关在线状态与延迟、添加/移除网关'
+      ]
+    },
     {
       version: 'v1.2.1', date: '2027-01-01', note: '界面统一 · 自定义消息框',
       items: [
@@ -2787,6 +2818,12 @@
   // ---------- 事件绑定 ----------
   function bind() {
     bindDialog();
+    bindImageViewer();
+    // 右上角网关状态徽章：点击直接跳到「我的 → 转发网关配置」，查看各网关状态并修改
+    $('badge-net').onclick = () => {
+      setTab('me');
+      $('gateway-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
     $('btn-create-id').onclick = () => createIdentity(false);
     $('btn-founder-create').onclick = async () => {
       const pass = $('founder-pass').value.trim();
