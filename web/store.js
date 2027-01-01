@@ -54,7 +54,7 @@ window.CXKStore = (() => {
   const allMessages = async () => (await tx('messages', 'readonly', s => s.getAll())) || [];
   const delMessage = (id) => tx('messages', 'readwrite', s => s.delete(id));
 
-  /** 一键销毁：覆写并删除私钥、清空全部本地密文与联系人 */
+  /** 一键销毁：覆写并删除私钥、清空全部本地密文、联系人与群聊数据 */
   async function destroyEverything() {
     const ident = await getKV('identity');
     if (ident && ident.privStore && ident.privStore.rawB64) {
@@ -62,11 +62,11 @@ window.CXKStore = (() => {
       const size = ident.privStore.rawB64.length;
       await setKV('identity', { ...ident, privStore: { mode: 'destroyed', rawB64: '0'.repeat(size) } });
     }
+    // 清空全部 kv（含群聊元数据、群密钥密封副本、待发队列、申请、黑名单、设置），只保留销毁标记
+    await tx('kv', 'readwrite', s => s.clear());
     await setKV('destroyed', { at: Date.now(), id: ident ? ident.id : '' });
-    await delKV('identity');
     await tx('messages', 'readwrite', s => s.clear());
     await tx('contacts', 'readwrite', s => s.clear());
-    await delKV('settings');
   }
 
   return {

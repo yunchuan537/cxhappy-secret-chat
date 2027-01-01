@@ -163,11 +163,52 @@ window.CXKCrypto = (() => {
     return JSON.parse(fromUtf8(await open(envelope, privateKey)));
   }
 
+  // ---------- 群聊会话密钥（AES-256-GCM 对称加密） ----------
+  // 群密钥只分发给群成员：每个成员用自身 RSA 公钥包裹保存一份，私钥解密后仅在内存使用。
+  // 通过 AAD 绑定群 ID 与密钥版本，防止跨群/跨版本重放密文。
+  function groupAad(gid, epoch, tag = 'msg') {
+    return `cxk-group:${gid}:${epoch}:${tag}`;
+  }
+
+  async function importGroupKey(raw) {
+    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+
+  function generateGroupKey() {
+    return rand(32);
+  }
+
+  async function sealWithKey(plainBytes, rawKey, aad) {
+    const key = await importGroupKey(rawKey);
+    const iv = rand(12);
+    const alg = { name: 'AES-GCM', iv };
+    if (aad) alg.additionalData = utf8(aad);
+    const ct = await crypto.subtle.encrypt(alg, key, plainBytes);
+    return { v: 1, alg: 'AES-256-GCM', iv: b64(iv), ct: b64(ct) };
+  }
+
+  async function sealJSONWithKey(obj, rawKey, aad) {
+    return sealWithKey(utf8(JSON.stringify(obj)), rawKey, aad);
+  }
+
+  async function openWithKey(envelope, rawKey, aad) {
+    const key = await importGroupKey(rawKey);
+    const alg = { name: 'AES-GCM', iv: unb64(envelope.iv) };
+    if (aad) alg.additionalData = utf8(aad);
+    return new Uint8Array(await crypto.subtle.decrypt(alg, key, unb64(envelope.ct)));
+  }
+
+  async function openJSONWithKey(envelope, rawKey, aad) {
+    return JSON.parse(fromUtf8(await openWithKey(envelope, rawKey, aad)));
+  }
+
   return {
     rand, b64, unb64, utf8, fromUtf8, uuid,
     newId, validId, generateIdentity,
     importPublicKey, importPrivateKey, fingerprint,
     protectPrivateKey, decryptPrivateKeyRaw, unlockPrivateKey,
-    seal, sealJSON, open, openJSON
+    seal, sealJSON, open, openJSON,
+    groupAad, importGroupKey, generateGroupKey,
+    sealWithKey, sealJSONWithKey, openWithKey, openJSONWithKey
   };
 })();

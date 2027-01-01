@@ -23,6 +23,7 @@
       <div><b>10位随机ID</b><span>无手机号 · 无实名</span></div>
       <div><b>私钥仅存本地</b><span>可设二次密码 · 一键销毁</span></div>
       <div><b>端到端加密</b><span>接收方公钥加密 · 网关零存储</span></div>
+      <div><b>加密群聊 · 协同同步</b><span>群密钥轮换 · 离线24h同步 · 新成员仅见加入后消息</span></div>
     </div>
     <button id="btn-create-id" class="cxk-btn cxk-btn-primary cxk-btn-block setup-cta">生成我的密聊身份</button>
     <p class="setup-note">身份与密钥在本机生成，不经过任何服务器<br>端到端加密安全传输 · 共建共享 · 不依赖任何中心化设施设备<br>创想happy出品 · 第 001 款 · 免费使用</p>
@@ -116,7 +117,10 @@
       <div id="side-list" class="side-list">
         <div class="side-list-top">
           <span class="side-label">加密会话</span>
-          <button id="btn-add-friend" class="cxk-btn cxk-btn-sm">＋ 加好友</button>
+          <span class="side-actions">
+            <button id="btn-new-group" class="cxk-btn cxk-btn-sm" title="创建端到端加密群聊">＋ 建群</button>
+            <button id="btn-add-friend" class="cxk-btn cxk-btn-sm">＋ 加好友</button>
+          </span>
         </div>
         <div id="contact-list" class="contact-list"></div>
       </div>
@@ -136,6 +140,7 @@
           <span>🌐 网关仅转发不存储</span>
         </div>
         <button id="btn-empty-add" class="cxk-btn cxk-btn-primary">扫码 / 输入 ID 加好友</button>
+        <button id="btn-empty-group" class="cxk-btn cxk-btn-ghost">创建加密群聊 · 群密钥轮换</button>
         <button id="btn-self-chat" class="cxk-btn cxk-btn-ghost">给自己发消息 · 本机加密备忘</button>
       </div>
 
@@ -466,6 +471,47 @@
 </div>
 
 <div id="toast" class="cxk-toast"></div>
+
+<!-- ============ 弹层：创建群聊 ============ -->
+<div id="modal-group-new" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>创建加密群聊</h3>
+    <p class="muted">群聊使用独立 AES-256-GCM 群密钥端到端加密；网关只转发密文、不存储任何消息。</p>
+    <label class="field-label">群名称</label>
+    <input id="group-name-input" class="cxk-input" maxlength="30" placeholder="例如：密聊研发群">
+    <label class="field-label">选择成员（仅可选择已添加好友）</label>
+    <div id="group-member-pick" class="group-pick-list"></div>
+    <p id="group-new-msg" class="form-err"></p>
+    <div class="btn-row">
+      <button id="btn-create-group" class="cxk-btn cxk-btn-primary cxk-btn-sm">创建群聊</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
+    </div>
+    <p class="muted small">新成员加入时会自动轮换群密钥，新成员只能看到加入之后的消息；离线成员上线后最多同步最近 24 小时的消息。</p>
+  </div>
+</div>
+
+<!-- ============ 弹层：群聊详情 ============ -->
+<div id="modal-group" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>群聊详情</h3>
+    <div class="group-hero">
+      <div id="gi-name" class="group-hero-name"></div>
+      <div id="gi-meta" class="muted small"></div>
+    </div>
+    <div class="top5-title">群成员</div>
+    <div id="gi-members" class="group-member-list"></div>
+    <div id="gi-owner-tools" class="founder-config hidden">
+      <label class="field-label">邀请好友加入（仅群主 · 加入即轮换群密钥）</label>
+      <div class="form-row">
+        <select id="group-invite-select" class="cxk-input"></select>
+        <button id="btn-group-invite" class="cxk-btn cxk-btn-primary cxk-btn-sm">邀请</button>
+      </div>
+      <p id="gi-msg" class="form-err"></p>
+    </div>
+    <p id="gi-policy" class="gw-summary"></p>
+    <button class="cxk-btn cxk-btn-ghost cxk-btn-block modal-close">关闭</button>
+  </div>
+</div>
 
 <script src="vendor/qrcode.js"></script>
 <script src="vendor/jsQR.js"></script>

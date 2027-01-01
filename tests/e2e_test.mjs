@@ -863,6 +863,167 @@ async function main() {
   closeClient(P, CDP12);
   closeClient(Q, CDP13);
 
+  // ===== 群聊：创建、群密钥轮换、新成员仅见加入后消息、24 小时同步窗口、成员协同同步 =====
+  mark('群聊 X/Y/Z/W 启动');
+  const CDP14 = 19237, CDP15 = 19238, CDP16 = 19239, CDP17 = 19240;
+  launchChrome(CDP14, path.join(tempDir, 'x'), [GW1, GW2]);
+  launchChrome(CDP15, path.join(tempDir, 'y'), [GW1, GW2]);
+  launchChrome(CDP16, path.join(tempDir, 'z'), [GW1, GW2]);
+  launchChrome(CDP17, path.join(tempDir, 'w'), [GW1, GW2]);
+  const X = await cdp(CDP14), Y = await cdp(CDP15), Z = await cdp(CDP16), Wc = await cdp(CDP17);
+  await Promise.all([ready(X), ready(Y), ready(Z), ready(Wc)]);
+  for (const C of [X, Y, Z, Wc]) await C.evaluate('document.getElementById("btn-create-id").click()');
+  await Promise.all([X, Y, Z, Wc].map(async C => {
+    await waitUntil(C, '!document.getElementById("view-main").classList.contains("hidden") && document.getElementById("badge-net").textContent.includes("已连")', 'group client ready', 100);
+    await waitUntil(C, '!document.getElementById("modal-pwd-advice").classList.contains("hidden")', 'group pwd advice', 40);
+    await C.evaluate('document.getElementById("btn-advice-later").click()');
+  }));
+  const gInfoX = await getInfo(X), gInfoY = await getInfo(Y), gInfoZ = await getInfo(Z), gInfoW = await getInfo(Wc);
+  for (const C of [X, Y, Z, Wc]) await C.evaluate('document.querySelector("#modal-qr .modal-close").click()');
+  await importCode(X, gInfoY.code);
+  await importCode(X, gInfoZ.code);
+  await importCode(X, gInfoW.code);
+  await importCode(Y, gInfoX.code);
+  await importCode(Z, gInfoX.code);
+  await importCode(Wc, gInfoX.code);
+  check('群聊验收客户端就绪（X 为群主，Y/Z 为初始成员，W 为后加入成员）', true, `X=${gInfoX.id}`);
+
+  mark('创建群聊');
+  await X.evaluate('document.getElementById("btn-new-group").click()');
+  await waitUntil(X, '!document.getElementById("modal-group-new").classList.contains("hidden") && document.querySelectorAll("#group-member-pick .group-pick-cb").length === 3', 'group pick list', 40);
+  await X.evaluate(`(() => {
+    document.getElementById("group-name-input").value = "密聊研发群";
+    for (const id of [${JSON.stringify(gInfoY.id)}, ${JSON.stringify(gInfoZ.id)}]) {
+      const cb = document.querySelector('#group-member-pick .group-pick-cb[value="' + id + '"]');
+      if (cb) cb.checked = true;
+    }
+    document.getElementById("btn-create-group").click();
+  })()`);
+  await waitUntil(X, '!document.getElementById("chat-view").classList.contains("hidden") && document.getElementById("chat-name").textContent === "密聊研发群"', 'group created open', 60);
+  await Promise.all([
+    waitUntil(Y, '[...document.querySelectorAll("#contact-list .contact-item[data-gid]")].some(e => e.textContent.includes("密聊研发群"))', 'Y group invite', 100),
+    waitUntil(Z, '[...document.querySelectorAll("#contact-list .contact-item[data-gid]")].some(e => e.textContent.includes("密聊研发群"))', 'Z group invite', 100)
+  ]);
+  const gid = await X.evaluate('document.querySelector("#contact-list .contact-item[data-gid]").dataset.gid');
+  for (const C of [Y, Z]) {
+    await C.evaluate(`[...document.querySelectorAll("#contact-list .contact-item[data-gid]")].find(e => e.dataset.gid === ${JSON.stringify(gid)}).click()`);
+  }
+  await waitUntil(Y, 'document.getElementById("chat-name").textContent === "密聊研发群"', 'Y open group', 30);
+  await waitUntil(Z, 'document.getElementById("chat-name").textContent === "密聊研发群"', 'Z open group', 30);
+  const gHeader = await X.evaluate('({name:document.getElementById("chat-name").textContent, sub:document.getElementById("chat-sub").textContent})');
+  check('创建端到端加密群聊：群主建群并邀请成员，成员收到邀请',
+    !!gid && gid.startsWith('g') && gHeader.name === '密聊研发群' && gHeader.sub.includes('3 人') && gHeader.sub.includes('群密钥第 1 版'),
+    gHeader.sub);
+
+  const gMsg1 = '群聊第一条-加入前历史消息';
+  await X.evaluate(`document.getElementById("msg-input").value = ${JSON.stringify(gMsg1)}; document.getElementById("btn-send").click()`);
+  await Promise.all([
+    waitUntil(Y, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(gMsg1)})`, 'Y group msg1', 80),
+    waitUntil(Z, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(gMsg1)})`, 'Z group msg1', 80)
+  ]);
+  const groupNoPlain = await Y.evaluate(`(async () => {
+    const req = indexedDB.open('cxk_secret_chat_v1');
+    const db = await new Promise((r,j)=>{req.onsuccess=()=>r(req.result);req.onerror=()=>j(req.error)});
+    const get = (store) => new Promise((r,j)=>{const q=db.transaction(store,'readonly').objectStore(store).getAll();q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error)});
+    const msgs = await get('messages');
+    const kv = await get('kv');
+    const dump = JSON.stringify(msgs) + JSON.stringify(kv);
+    return dump.includes(${JSON.stringify(gMsg1)});
+  })()`);
+  const ySenderLabel = await Y.evaluate('document.querySelector("#msg-list .msg-sender") ? document.querySelector("#msg-list .msg-sender").textContent : ""');
+  check('群消息端到端加密收发且本地仅存密文（无明文落盘）',
+    groupNoPlain === false && ySenderLabel.includes('群主'), `发送者标签=${ySenderLabel}`);
+
+  mark('邀请新成员并轮换群密钥');
+  await X.evaluate('document.getElementById("btn-chat-info").click()');
+  await waitUntil(X, '!document.getElementById("modal-group").classList.contains("hidden")', 'group info modal', 30);
+  const policyText = await X.evaluate('document.getElementById("gi-policy").textContent');
+  check('群聊详情说明数据安全与同步策略（密钥轮换/24 小时窗口/成员协同/网关零存储）',
+    policyText.includes('轮换群密钥') && policyText.includes('24 小时') && policyText.includes('共建共享') && policyText.includes('零存储'));
+  await X.evaluate(`(() => {
+    const sel = document.getElementById("group-invite-select");
+    sel.value = ${JSON.stringify(gInfoW.id)};
+    document.getElementById("btn-group-invite").click();
+  })()`);
+  await waitUntil(X, 'document.getElementById("gi-meta").textContent.includes("4 人") && document.getElementById("gi-meta").textContent.includes("群密钥第 2 版")', 'group 4 members epoch2', 60);
+  await X.evaluate('document.querySelector("#modal-group .modal-close").click()');
+  await waitUntil(Wc, '[...document.querySelectorAll("#contact-list .contact-item[data-gid]")].some(e => e.textContent.includes("密聊研发群"))', 'W group invite', 100);
+  await sleep(1500);
+  const dbgY = await Y.evaluate(`window.__CXK_TEST__.groupDebug(${JSON.stringify(gid)})`);
+  const dbgW = await Wc.evaluate(`window.__CXK_TEST__.groupDebug(${JSON.stringify(gid)})`);
+  check('新成员加入触发群密钥轮换：新成员只持有加入后的新版本密钥（无法解密旧消息）',
+    dbgY && dbgW && dbgY.epoch === 2 && dbgW.epoch === 2 && dbgW.keys.length === 1 && dbgW.keys[0] === 2 && !dbgW.keys.includes(1) && dbgY.keys.includes(2),
+    `Y.keys=${JSON.stringify(dbgY && dbgY.keys)}, W.keys=${JSON.stringify(dbgW && dbgW.keys)}`);
+  await Wc.evaluate(`[...document.querySelectorAll("#contact-list .contact-item[data-gid]")].find(e => e.dataset.gid === ${JSON.stringify(gid)}).click()`);
+  await waitUntil(Wc, 'document.getElementById("chat-name").textContent === "密聊研发群"', 'W open group', 30);
+  await sleep(800);
+  const wSeesOld = await Wc.evaluate(`document.getElementById("msg-list").textContent.includes(${JSON.stringify(gMsg1)})`);
+  check('新加入成员只能看到加入之后的消息（看不到加入前历史消息）', wSeesOld === false);
+
+  const gMsg2 = '加入后的新消息-新老成员都可见';
+  await X.evaluate(`document.getElementById("msg-input").value = ${JSON.stringify(gMsg2)}; document.getElementById("btn-send").click()`);
+  await Promise.all([Y, Z, Wc].map(C => waitUntil(C, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(gMsg2)})`, 'group msg2 all', 100)));
+  check('群密钥轮换后新消息对新老成员均正常解密', true, 'Y/Z（旧成员）与 W（新成员）均收到');
+
+  mark('24小时同步窗口');
+  const H24 = 24 * 60 * 60 * 1000;
+  await Promise.all([X, Y, Z].map(C => C.evaluate(`window.__CXK_TEST__.backdateGroup(${JSON.stringify(gid)}, ${2 * H24})`)));
+  const oldText = '超过24小时窗口的历史消息-不应同步';
+  const recentText = '最近23小时内的消息-应该同步';
+  await X.evaluate(`(async () => {
+    await window.__CXK_TEST__.injectGroupMessage(${JSON.stringify(gid)}, ${JSON.stringify(oldText)}, ${25 * 3600 * 1000});
+    await window.__CXK_TEST__.injectGroupMessage(${JSON.stringify(gid)}, ${JSON.stringify(recentText)}, ${23 * 3600 * 1000});
+  })()`);
+  await sleep(1600);
+  for (let i = 0; i < 4; i++) {
+    await Z.evaluate(`window.__CXK_TEST__.groupSync(${JSON.stringify(gid)}, ${JSON.stringify(gInfoX.id)})`);
+    await sleep(1200);
+    if (await Z.evaluate(`document.getElementById("msg-list").textContent.includes(${JSON.stringify(recentText)})`)) break;
+  }
+  await waitUntil(Z, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(recentText)})`, 'Z sync recent msg', 60);
+  await sleep(400);
+  const zText = await Z.evaluate('document.getElementById("msg-list").textContent');
+  check('成员协同同步最多同步最近 24 小时的消息（25 小时前不同步、23 小时内同步）',
+    zText.includes(recentText) && !zText.includes(oldText), '23h 已同步，25h 已过滤');
+
+  mark('离线成员上线协同同步（共建共享）');
+  closeClient(Y, CDP15);
+  await sleep(600);
+  const offText = 'Y离线期间的消息-由在线成员Z协同补全';
+  await X.evaluate(`document.getElementById("msg-input").value = ${JSON.stringify(offText)}; document.getElementById("btn-send").click()`);
+  await waitUntil(Z, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(offText)})`, 'Z got offline msg', 80);
+  // 关闭发送者 X：验证 Y 重新上线后由其他在线成员提供密文副本（成员协同，而非发送者重发）
+  closeClient(X, CDP14);
+  await sleep(300);
+  launchChrome(CDP15, path.join(tempDir, 'y'), [GW1, GW2]);
+  const Y2 = await cdp(CDP15);
+  await ready(Y2);
+  await waitUntil(Y2, '!document.getElementById("view-main").classList.contains("hidden") && document.getElementById("badge-net").textContent.includes("已连")', 'Y relaunch online', 100);
+  await waitUntil(Y2, `[...document.querySelectorAll("#contact-list .contact-item[data-gid]")].some(e => e.dataset.gid === ${JSON.stringify(gid)})`, 'Y group persisted', 40);
+  await Y2.evaluate(`[...document.querySelectorAll("#contact-list .contact-item[data-gid]")].find(e => e.dataset.gid === ${JSON.stringify(gid)}).click()`);
+  await waitUntil(Y2, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(offText)})`, 'Y offline sync from member', 140);
+  const ySyncMeta = await Y2.evaluate(`(() => { const row = [...document.querySelectorAll("#msg-list .msg-row")].find(r => r.textContent.includes(${JSON.stringify(offText)})); return row ? row.textContent : ""; })()`);
+  check('离线成员上线后由其他在线成员协同同步补全（发送者已离线仍可恢复，网关零存储）',
+    ySyncMeta.includes(offText) && ySyncMeta.includes('协同同步'), '由 Z 提供密文副本');
+
+  mark('群消息撤回');
+  const gRecallText = '群消息撤回测试-2027';
+  await Z.evaluate(`document.getElementById("msg-input").value = ${JSON.stringify(gRecallText)}; document.getElementById("btn-send").click()`);
+  await waitUntil(Wc, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(gRecallText)})`, 'W receive recall target', 80);
+  await Z.evaluate(`(() => {
+    const row = [...document.querySelectorAll("#msg-list .msg-row")].find(r => r.textContent.includes(${JSON.stringify(gRecallText)}));
+    const b = row && row.querySelector(".msg-act.recall");
+    if (b) b.click();
+    return !!b;
+  })()`);
+  await waitUntil(Wc, `!document.getElementById("msg-list").textContent.includes(${JSON.stringify(gRecallText)})`, 'W message revoked', 100);
+  const wRevoke = await Wc.evaluate('document.getElementById("msg-list").textContent');
+  check('群消息支持 2 分钟内撤回并通知成员删除本地副本',
+    wRevoke.includes('撤回了一条消息') && !wRevoke.includes(gRecallText));
+  closeClient(Y2, CDP15);
+  closeClient(Z, CDP16);
+  closeClient(Wc, CDP17);
+
   // 建立好友后停掉 gw2，验证主用网关故障自动切换
   mark('主用网关故障切换');
   const infoI = await getInfo(I), infoJ = await getInfo(J);

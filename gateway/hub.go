@@ -317,7 +317,7 @@ func (h *hub) route(pkt map[string]any, origin *wsConn) {
 	if !idPattern.MatchString(to) {
 		return
 	}
-	isMsg := str(pkt["t"]) == "MSG"
+	isMsg := str(pkt["t"]) == "MSG" || str(pkt["t"]) == "GMSG"
 
 	// 启动者配置的附件上限：超限直接拒绝转发，并向发送方返回原因说明
 	if isMsg {

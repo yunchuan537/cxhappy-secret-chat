@@ -68,6 +68,19 @@
   const SELF_NAME = '我自己';
   const MAX_ATTACHMENT = 200 * 1024 * 1024; // 文件/图片/视频应用硬上限 200MB
   const DEFAULT_LIMIT_REASON = '由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关，私有网关仅限内部沟通，如果能够开放出去给世界使用，则表示莫大欢迎，宣扬我为人人、人人为我的，共建、共享开源精神';
+  const GROUP_SYNC_WINDOW = 24 * 60 * 60 * 1000; // 离线成员上线后最多同步最近 24 小时的消息
+  const GROUP_SYNC_INTERVAL = 12000;             // 周期协同同步间隔
+  const GROUP_SYNC_MIN_GAP = 2500;               // 强制同步最小间隔
+  const GROUP_SYNC_MAX_MSGS = 60;                // 单次同步最多条数
+  const GROUP_SYNC_MAX_MB = 4;                   // 单次同步密文上限（MB，另按当前网关上限折半保护）
+  const GROUP_MEMBER_LIMIT = 100;
+
+  // 群聊目标用 'g:' 前缀与 10 位用户 ID 区分，避免命名冲突
+  const isGroupTarget = id => typeof id === 'string' && id.startsWith('g:');
+  const targetGid = target => target.slice(2);
+  function groupOf(target) {
+    return isGroupTarget(target) ? S.groups.get(targetGid(target)) : null;
+  }
 
   const S = {
     ident: null,        // { id, pubB64, privStore, createdAt }
@@ -87,10 +100,17 @@
     activePeer: null,
     tab: 'chats',
     detailContact: null,
+    detailGroup: null,
     export: null,
     pendingPwd: null,
     requests: [],       // 待审批好友申请（仅存对方公开 ID/公钥，不存私钥/明文）
     blacklist: [],      // 本机黑名单（防骚扰，不上传网关）
+    groups: new Map(),  // gid -> 群记录（含成员列表、各版本群密钥的本地密封副本）
+    groupKeys: new Map(), // `${gid}:${epoch}` -> Uint8Array 群密钥（仅内存，锁定/销毁清空）
+    goutbox: [],        // 群聊待发队列：邀请/密钥轮换/群消息/撤回（密文，网关零存储，上线自动补发）
+    groupSyncAt: new Map(), // gid -> 上次发起协同同步时间
+    groupOrigin: new Map(), // gid -> 上次同步来源时间（仅用于展示）
+    netWasOnline: false,
     gwLimit: { maxFileMB: 20, maxClientMB: 200, limitReason: DEFAULT_LIMIT_REASON },
     adminStats: null,
     adminTimer: null,
@@ -143,6 +163,12 @@
     S.messages = S.messages.filter(m => m.msgId !== msgId);
     S.plainCache.delete(msgId);
     try { await DB.delMessage(msgId); } catch (_) {}
+    // 取消/撤回群消息时同步移除本机待发队列中的该条密文，避免继续补发
+    const before = S.goutbox.length;
+    if (before) {
+      S.goutbox = S.goutbox.filter(it => it.mid !== msgId);
+      if (S.goutbox.length !== before) { try { await DB.setKV('goutbox', S.goutbox); } catch (_) {} }
+    }
   }
   function isRevoked(mid) {
     return mid && S.messages.some(m => m.dir === 'sys' && m.revokedMid === mid);
@@ -288,9 +314,19 @@
     S.presence.clear();
     S.probeAt.clear();
     S.uiSig = '';
+    // 群聊数据：群记录（含密封的群密钥副本）与待发队列恢复；群密钥本身只在解锁后按需解封
+    S.groups.clear();
+    S.groupKeys.clear();
+    S.groupSyncAt.clear();
+    S.groupOrigin.clear();
+    for (const g of ((await DB.getKV('groups')) || [])) {
+      if (g && typeof g.gid === 'string' && Array.isArray(g.members) && Array.isArray(g.keys)) S.groups.set(g.gid, g);
+    }
+    S.goutbox = (await DB.getKV('goutbox')) || [];
+    S.netWasOnline = false;
     // 旧版本遗留的 sent/unconfirmed 消息统一纳入本机待发队列
     for (const m of S.messages) {
-      if (m.dir === 'out' && (m.status === 'sent' || m.status === 'unconfirmed' || m.status === 'pending')) {
+      if (m.dir === 'out' && !m.gid && (m.status === 'sent' || m.status === 'unconfirmed' || m.status === 'pending')) {
         m.status = 'pending';
         await DB.putMessage(m);
       }
@@ -339,7 +375,16 @@
     badge.append(document.createTextNode(text));
     $('net-warning').classList.toggle('hidden', list.length > 0);
     renderGateways();
-    if (ok.length > 0) retryPending();
+    if (ok.length > 0) {
+      retryPending();
+      flushGroupOutbox();
+      if (!S.netWasOnline) {
+        S.netWasOnline = true;
+        requestGroupSync(true); // 重新上线：向在线群成员发起协同同步（最近 24 小时）
+      }
+    } else {
+      S.netWasOnline = false;
+    }
   }
 
   function isOnline(peerId) {
@@ -380,13 +425,24 @@
   }
 
   /** 在线状态与消息状态由同一套探测结果驱动，避免「显示在线却提示不在线」 */
+  function probePeerIds() {
+    const ids = new Set(S.contacts.keys());
+    for (const g of S.groups.values()) {
+      for (const m of g.members) {
+        if (m && m.id && m.id !== S.ident.id && C.validId(m.id)) ids.add(m.id);
+      }
+    }
+    return [...ids];
+  }
+
   function uiSignature() {
-    const contacts = [...S.contacts.keys()].sort().map(id => `${id}:${isOnline(id) ? 1 : 0}`).join(',');
+    const presence = probePeerIds().sort().map(id => `${id}:${isOnline(id) ? 1 : 0}`).join(',');
     const pend = S.messages.filter(m => m.dir === 'out' && m.status === 'pending')
-      .map(m => `${m.msgId}:${m.status}`).join(',');
+      .map(m => `${m.msgId}:${m.status}:${(m.await || []).length}`).join(',');
+    const groups = [...S.groups.values()].map(g => `${g.gid}:${g.epoch}:${g.members.length}`).join(',');
     const recallTick = S.messages.some(m => m.dir === 'out' && m.status !== 'revoking' && Date.now() - m.ts < RECALL_WINDOW)
       ? Math.floor(Date.now() / 5000) : '';
-    return contacts + '|' + pend + '|' + recallTick;
+    return presence + '|' + pend + '|' + groups + '|' + recallTick;
   }
 
   function startRetryLoop() {
@@ -400,8 +456,10 @@
           S.presence.delete(peerId);
         }
       }
-      for (const id of S.contacts.keys()) probePeer(id);
+      for (const id of probePeerIds()) probePeer(id);
       retryPending();
+      flushGroupOutbox();
+      requestGroupSync(false);
       const sig = uiSignature();
       if (sig !== S.uiSig) {
         S.uiSig = sig;
@@ -483,6 +541,624 @@
       openChat(S.ident.id);
     }
     return c;
+  }
+
+  // ---------- 群聊：创建、邀请、群密钥轮换、成员协同同步（网关零存储） ----------
+  // 安全模型：
+  //   1) 每个群使用随机 AES-256-GCM 群密钥；每个成员各自用自身 RSA 公钥包裹保存一份群密钥，
+  //      解锁私钥后才能解封，且 AAD 绑定 gid+epoch，防止跨群/跨版本重放。
+  //   2) 新成员加入或成员被移出时，群主轮换群密钥（epoch+1），新成员只拿到新版本密钥，
+  //      因此即使拿到旧密文也无法解密——新成员只能看到加入之后的消息。
+  //   3) 网关只转发密文、不存储；每个成员本地保存密文副本，其他成员上线时可向任一在线成员
+  //      请求协同同步（共建共享），同步范围最多最近 24 小时，且不早于请求者加入时间。
+  //   4) 同步请求必须携带群密钥加密的成员证明；同步内容用请求者公钥加密，仅其本人可解。
+  const gSyncRate = new Map(); // 同步应答频率限制：`${gid}:${requester}` -> 最近应答时间
+
+  function groupKeyId(gid, epoch) { return gid + ':' + epoch; }
+  function groupMember(g, id) {
+    return g && Array.isArray(g.members) ? g.members.find(m => m.id === id) : null;
+  }
+  function memberDisplayName(g, id) {
+    if (!S.ident || id === S.ident.id) return '我';
+    const m = groupMember(g, id);
+    return (m && m.name) || id;
+  }
+  async function persistGroups() {
+    try { await DB.setKV('groups', [...S.groups.values()]); } catch (_) {}
+    renderContacts();
+  }
+  async function persistGoutbox() {
+    try { await DB.setKV('goutbox', S.goutbox); } catch (_) {}
+  }
+  async function unwrapGroupKey(g, keyRec) {
+    if (!g || !keyRec) return null;
+    const kid = groupKeyId(g.gid, keyRec.epoch);
+    if (S.groupKeys.has(kid)) return S.groupKeys.get(kid);
+    if (!S.privKey) return null;
+    try {
+      const j = await C.openJSON(keyRec.keyEnv, S.privKey);
+      if (!j || typeof j.k !== 'string') return null;
+      const raw = C.unb64(j.k);
+      if (raw.length !== 32) return null;
+      S.groupKeys.set(kid, raw);
+      return raw;
+    } catch (_) { return null; }
+  }
+  async function getGroupKey(g, epoch) {
+    if (!g) return null;
+    const rec = g.keys.find(k => Number(k.epoch) === Number(epoch));
+    if (!rec) return null;
+    return unwrapGroupKey(g, rec);
+  }
+  async function addGroupKey(g, epoch, rawKey) {
+    if (!g || !rawKey || rawKey.length !== 32) return;
+    S.groupKeys.set(groupKeyId(g.gid, epoch), new Uint8Array(rawKey));
+    if (g.keys.some(k => Number(k.epoch) === Number(epoch))) return;
+    const keyEnv = await C.sealJSON({ gid: g.gid, epoch, k: C.b64(rawKey) }, S.ident.pubB64);
+    g.keys.push({ epoch, keyEnv });
+  }
+  function sanitizeMembers(arr) {
+    if (!Array.isArray(arr) || arr.length < 1 || arr.length > GROUP_MEMBER_LIMIT) return null;
+    const out = [], seen = new Set();
+    for (const m of arr) {
+      if (!m || !C.validId(m.id) || seen.has(m.id)) return null;
+      if (typeof m.pubB64 !== 'string' || m.pubB64.length < 100 || m.pubB64.length > 2000) return null;
+      const joinedAt = Number(m.joinedAt), joinEpoch = Number(m.joinEpoch);
+      if (!Number.isFinite(joinedAt) || joinedAt <= 0 || !Number.isFinite(joinEpoch) || joinEpoch < 1) return null;
+      seen.add(m.id);
+      out.push({
+        id: m.id,
+        pubB64: m.pubB64,
+        fp: typeof m.fp === 'string' ? m.fp.slice(0, 32) : '',
+        name: typeof m.name === 'string' ? m.name.slice(0, 40) : m.id,
+        role: m.role === 'owner' ? 'owner' : 'member',
+        joinedAt,
+        joinEpoch
+      });
+    }
+    return out;
+  }
+
+  async function queueGroupInvite(g, member, rawKey) {
+    const payload = {
+      gid: g.gid, name: g.name, owner: g.owner, epoch: g.epoch, key: C.b64(rawKey),
+      createdAt: g.createdAt, members: g.members
+    };
+    const env = await C.sealJSON(payload, member.pubB64);
+    S.goutbox.push({ oid: C.uuid(), kind: 'invite', gid: g.gid, to: member.id, env, ts: Date.now() });
+    await persistGoutbox();
+  }
+  async function distributeGroupKey(g, targets) {
+    const rawKey = await getGroupKey(g, g.epoch);
+    if (!rawKey) return;
+    for (const m of targets) {
+      if (!m || m.id === S.ident.id) continue;
+      const payload = { gid: g.gid, name: g.name, owner: g.owner, epoch: g.epoch, key: C.b64(rawKey), members: g.members };
+      const env = await C.sealJSON(payload, m.pubB64);
+      S.goutbox.push({ oid: C.uuid(), kind: 'key', gid: g.gid, to: m.id, epoch: g.epoch, env, ts: Date.now() });
+    }
+    await persistGoutbox();
+  }
+
+  async function createGroup(name, memberIds) {
+    if (!S.ident || !S.privKey) { toast('请先生成身份'); return null; }
+    const cleanName = String(name || '').trim().slice(0, 30) || '未命名群聊';
+    const ids = [...new Set((memberIds || []).filter(id => id && id !== S.ident.id && S.contacts.has(id)))];
+    if (!ids.length) { toast('请至少选择一位好友加入群聊'); return null; }
+    if (ids.length + 1 > GROUP_MEMBER_LIMIT) { toast('群成员数量已达上限'); return null; }
+    const now = Date.now();
+    const gid = 'g' + C.uuid().replace(/-/g, '').slice(0, 15);
+    const rawKey = C.generateGroupKey();
+    const myFp = await C.fingerprint(S.ident.pubB64);
+    const members = [{
+      id: S.ident.id, pubB64: S.ident.pubB64, fp: myFp, name: '群主', role: 'owner',
+      joinedAt: now, joinEpoch: 1
+    }];
+    for (const id of ids) {
+      const c = S.contacts.get(id);
+      members.push({ id: c.id, pubB64: c.pubB64, fp: c.fp || '', name: c.name || c.id, role: 'member', joinedAt: now, joinEpoch: 1 });
+    }
+    const g = { gid, name: cleanName, owner: S.ident.id, epoch: 1, members, keys: [], joinAt: now, createdAt: now };
+    await addGroupKey(g, 1, rawKey);
+    S.groups.set(gid, g);
+    await persistGroups();
+    await addLocalNotice('g:' + gid, `你创建了群聊「${cleanName}」：群密钥第 1 版 · 消息端到端加密 · 新成员仅可见加入之后的消息 · 离线成员上线后最多同步最近 24 小时`);
+    for (const m of members) {
+      if (m.id === S.ident.id) continue;
+      await queueGroupInvite(g, m, rawKey);
+    }
+    flushGroupOutbox();
+    return g;
+  }
+
+  async function addGroupMember(gid, contactId) {
+    const g = S.groups.get(gid);
+    if (!g) return false;
+    if (g.owner !== S.ident.id) { toast('仅群主可邀请新成员'); return false; }
+    if (groupMember(g, contactId)) { toast('该成员已在群中'); return false; }
+    const c = S.contacts.get(contactId);
+    if (!c) { toast('请先添加对方为好友'); return false; }
+    if (g.members.length >= GROUP_MEMBER_LIMIT) { toast('群成员数量已达上限'); return false; }
+    const now = Date.now();
+    const newEpoch = g.epoch + 1;
+    const rawKey = C.generateGroupKey();
+    const newMember = {
+      id: c.id, pubB64: c.pubB64, fp: c.fp || '', name: c.name || c.id, role: 'member',
+      joinedAt: now, joinEpoch: newEpoch
+    };
+    g.epoch = newEpoch;
+    g.members.push(newMember);
+    await addGroupKey(g, newEpoch, rawKey);
+    await persistGroups();
+    // 先给原有成员轮换新密钥，再用新密钥邀请新成员：新成员永远拿不到旧版本群密钥
+    await distributeGroupKey(g, g.members.filter(m => m.id !== S.ident.id && m.id !== c.id));
+    await queueGroupInvite(g, newMember, rawKey);
+    await addLocalNotice('g:' + gid, `你邀请 ${c.name || c.id} 加入群聊；群密钥已轮换至第 ${newEpoch} 版，新成员只能看到加入之后的消息`);
+    flushGroupOutbox();
+    renderContacts();
+    if (S.activePeer === 'g:' + gid) renderMessages();
+    toast(`已邀请 ${c.name || c.id}；群密钥轮换到第 ${newEpoch} 版`);
+    return true;
+  }
+
+  async function removeGroupMember(gid, memberId) {
+    const g = S.groups.get(gid);
+    if (!g) return false;
+    if (g.owner !== S.ident.id) { toast('仅群主可移出成员'); return false; }
+    if (memberId === S.ident.id) { toast('群主不能移出自己'); return false; }
+    const idx = g.members.findIndex(m => m.id === memberId);
+    if (idx < 0) return false;
+    const removed = g.members[idx];
+    const newEpoch = g.epoch + 1;
+    const rawKey = C.generateGroupKey();
+    g.members.splice(idx, 1);
+    g.epoch = newEpoch;
+    await addGroupKey(g, newEpoch, rawKey);
+    await persistGroups();
+    await distributeGroupKey(g, g.members.filter(m => m.id !== S.ident.id));
+    if (S.net && S.net.online) {
+      S.net.send({ t: 'G_REMOVED', from: S.ident.id, to: memberId, mid: C.uuid(), ts: Date.now(), gid, epoch: newEpoch });
+    }
+    await addLocalNotice('g:' + gid, `你将 ${removed.name || removed.id} 移出群聊；群密钥已轮换至第 ${newEpoch} 版，被移出成员无法读取之后的新消息`);
+    flushGroupOutbox();
+    renderContacts();
+    if (S.activePeer === 'g:' + gid) renderMessages();
+    toast('已移出成员并轮换群密钥');
+    return true;
+  }
+
+  async function removeGroupLocal(gid, noticeText = '') {
+    const g = S.groups.get(gid);
+    S.groups.delete(gid);
+    for (const k of [...S.groupKeys.keys()]) if (k.startsWith(gid + ':')) S.groupKeys.delete(k);
+    S.goutbox = S.goutbox.filter(it => it.gid !== gid);
+    const target = 'g:' + gid;
+    S.unread.delete(target);
+    const msgs = S.messages.filter(m => m.gid === gid);
+    for (const m of msgs) {
+      S.messages = S.messages.filter(x => x.msgId !== m.msgId);
+      S.plainCache.delete(m.msgId);
+      try { await DB.delMessage(m.msgId); } catch (_) {}
+    }
+    await persistGroups();
+    await persistGoutbox();
+    if (S.activePeer === target) backFromChat();
+    renderContacts();
+    if (noticeText) toast(noticeText);
+    return g;
+  }
+
+  /** 群聊待发队列：只存密文/密封信封，目标成员在线时自动补发并等待确认 */
+  async function flushGroupOutbox() {
+    if (!S.net || !S.net.online || !S.ident || !S.goutbox.length) return;
+    const now = Date.now();
+    for (const item of S.goutbox) {
+      const online = isOnline(item.to);
+      const control = item.kind === 'invite' || item.kind === 'key';
+      // 控制类（邀请/密钥轮换）首次即使对端状态未明也尝试发出；其余仅在对方在线时发送
+      if (!online && !(control && !item.lastSentAt)) continue;
+      if (item.lastSentAt && now - item.lastSentAt < 5000) continue;
+      item.lastSentAt = now;
+      let pkt = null;
+      if (item.kind === 'invite') pkt = { t: 'G_INVITE', from: S.ident.id, to: item.to, mid: item.oid, ts: now, gid: item.gid, ct: item.env };
+      else if (item.kind === 'key') pkt = { t: 'G_KEY', from: S.ident.id, to: item.to, mid: item.oid, gid: item.gid, epoch: item.epoch, ct: item.env };
+      else if (item.kind === 'msg') pkt = { t: 'GMSG', from: S.ident.id, to: item.to, gid: item.gid, epoch: item.epoch, mid: item.mid, ts: item.ts, ct: item.ct };
+      else if (item.kind === 'revoke') pkt = { t: 'G_REVOKE', from: S.ident.id, to: item.to, gid: item.gid, epoch: item.epoch, mid: item.rid, ts: item.ts, ct: item.ct };
+      if (pkt) S.net.send(pkt);
+    }
+  }
+
+  async function dropOutbox(pred) {
+    const before = S.goutbox.length;
+    S.goutbox = S.goutbox.filter(it => !pred(it));
+    if (S.goutbox.length !== before) { await persistGoutbox(); return true; }
+    return false;
+  }
+
+  async function sendGroupSyncRequest(g, target, now, full = false) {
+    const rawKey = await getGroupKey(g, g.epoch);
+    if (!rawKey) return false;
+    try {
+      const proof = await C.sealJSONWithKey(
+        { gid: g.gid, from: S.ident.id, nonce: C.uuid(), ts: now },
+        rawKey, C.groupAad(g.gid, g.epoch, 'proof')
+      );
+      // 增量同步：从本地最新消息往前留 30 秒重叠，避免时钟偏差漏消息；离线超过 24 小时仍以 24 小时窗口为上限
+      let newest = 0;
+      for (const m of S.messages) {
+        if (m.gid === g.gid && m.dir !== 'sys' && Number(m.ts) > newest) newest = Number(m.ts);
+      }
+      const floor = Math.max(Number(g.joinAt) || 0, now - GROUP_SYNC_WINDOW);
+      const since = full || !newest ? floor : Math.max(floor, newest - 30000);
+      return S.net.send({ t: 'G_SYNC_REQ', from: S.ident.id, to: target.id, mid: C.uuid(), ts: now, gid: g.gid, since, proof }) > 0;
+    } catch (_) { return false; }
+  }
+
+  /** 向在线群成员发起协同同步：所有成员都保存密文副本，任一在线成员都能为他人补全（共建共享） */
+  async function requestGroupSync(force = false, onlyGid = '', onlyPeer = '', full = false) {
+    if (!S.net || !S.net.online || !S.ident || !S.privKey || !S.groups.size) return;
+    const now = Date.now();
+    for (const g of S.groups.values()) {
+      if (onlyGid && g.gid !== onlyGid) continue;
+      if (!onlyPeer) {
+        const last = S.groupSyncAt.get(g.gid) || 0;
+        const gap = force ? GROUP_SYNC_MIN_GAP : GROUP_SYNC_INTERVAL;
+        if (now - last < gap) continue;
+      }
+      const peers = g.members.filter(m => m.id !== S.ident.id && C.validId(m.id) && isOnline(m.id) && !isBlacklisted(m.id));
+      if (!peers.length) continue;
+      let targets;
+      if (onlyPeer) targets = peers.filter(m => m.id === onlyPeer);
+      else {
+        const shuffled = peers.slice().sort(() => Math.random() - 0.5);
+        targets = shuffled.slice(0, Math.min(2, shuffled.length));
+      }
+      if (!targets.length) continue;
+      S.groupSyncAt.set(g.gid, now);
+      for (const t of targets) await sendGroupSyncRequest(g, t, now, full);
+    }
+  }
+
+  async function sendGroupPayload(g, plainObj) {
+    const now = Date.now();
+    const epoch = g.epoch;
+    const rawKey = await getGroupKey(g, epoch);
+    if (!rawKey) { toast('群密钥尚未就绪，无法加密发送'); return; }
+    const targets = g.members.filter(m => m.id !== S.ident.id).map(m => m.id);
+    const mid = C.uuid();
+    const full = { ...plainObj, gid: g.gid, from: S.ident.id, ts: now, epoch };
+    try {
+      const ct = await C.sealJSONWithKey(full, rawKey, C.groupAad(g.gid, epoch, 'msg'));
+      const rec = {
+        msgId: mid, peerId: 'g:' + g.gid, gid: g.gid, dir: 'out', sender: S.ident.id,
+        env: ct, epoch, ts: now, status: targets.length ? 'pending' : 'acked'
+      };
+      if (targets.length) rec.await = targets.slice();
+      S.messages.push(rec);
+      S.plainCache.set(mid, full);
+      for (const to of targets) {
+        S.goutbox.push({ oid: C.uuid(), kind: 'msg', gid: g.gid, to, mid, epoch, ct, ts: now });
+      }
+      await DB.putMessage(rec);
+      await persistGoutbox();
+      renderMessages();
+      renderContacts();
+      flushGroupOutbox();
+    } catch (e) { toast('群聊加密失败：' + e.message); }
+  }
+
+  // ---- 群聊协议包处理 ----
+  async function handleGroupInvite(p) {
+    let pl;
+    try { pl = await C.openJSON(p.ct, S.privKey); } catch (_) { return; }
+    if (!pl || typeof pl.gid !== 'string' || !/^g[a-f0-9]{8,31}$/.test(pl.gid) || typeof pl.name !== 'string') return;
+    if (pl.owner !== p.from) return; // 仅群主可发出邀请
+    const members = sanitizeMembers(pl.members);
+    if (!members) return;
+    const me = members.find(m => m.id === S.ident.id);
+    const owner = members.find(m => m.id === pl.owner);
+    if (!me || !owner || owner.role !== 'owner') return;
+    const epoch = Number(pl.epoch);
+    if (!Number.isFinite(epoch) || epoch < 1 || epoch !== Number(me.joinEpoch)) return;
+    const raw = C.unb64(String(pl.key || ''));
+    if (raw.length !== 32) return;
+    let g = S.groups.get(pl.gid);
+    if (!g) {
+      g = {
+        gid: pl.gid,
+        name: pl.name.trim().slice(0, 30) || '群聊',
+        owner: pl.owner,
+        epoch,
+        members,
+        keys: [],
+        joinAt: me.joinedAt,
+        createdAt: Number(pl.createdAt) || Date.now()
+      };
+      S.groups.set(g.gid, g);
+      await addGroupKey(g, epoch, raw);
+      await persistGroups();
+      await addLocalNotice('g:' + g.gid, `你已加入群聊「${g.name}」：群密钥第 ${epoch} 版 · 仅同步加入之后的消息 · 离线重连最多同步最近 24 小时`);
+      if (S.activePeer === 'g:' + g.gid) renderMessages();
+      requestGroupSync(true, g.gid);
+    } else if (epoch > g.epoch && members.some(m => m.id === S.ident.id)) {
+      g.epoch = epoch;
+      g.members = members;
+      await addGroupKey(g, epoch, raw);
+      await persistGroups();
+    }
+    if (S.net) S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'invite', ts: Date.now() });
+    toast('你已加入群聊：' + g.name);
+  }
+
+  async function handleGroupKey(p) {
+    const g = S.groups.get(p.gid);
+    if (!g || !p.ct) return;
+    let pl;
+    try { pl = await C.openJSON(p.ct, S.privKey); } catch (_) { return; }
+    if (!pl || pl.gid !== p.gid || pl.owner !== g.owner || p.from !== g.owner) return;
+    const members = sanitizeMembers(pl.members);
+    if (!members) return;
+    const epoch = Number(pl.epoch);
+    const raw = C.unb64(String(pl.key || ''));
+    if (!Number.isFinite(epoch) || epoch < 1 || raw.length !== 32) return;
+    if (!members.some(m => m.id === S.ident.id)) { await removeGroupLocal(g.gid, '你已被移出群聊'); return; }
+    if (epoch > g.epoch) {
+      const localMe = groupMember(g, S.ident.id);
+      const nm = members.find(m => m.id === S.ident.id);
+      // 自己的加入时间与加入版本不可被改写，确保不会获得加入之前的旧密钥
+      if (localMe && nm) { nm.joinedAt = localMe.joinedAt; nm.joinEpoch = localMe.joinEpoch; }
+      g.epoch = epoch;
+      g.members = members;
+      if (typeof pl.name === 'string' && pl.name.trim()) g.name = pl.name.trim().slice(0, 30);
+      await addGroupKey(g, epoch, raw);
+      await persistGroups();
+      if (S.activePeer === 'g:' + g.gid) renderMessages();
+      toast(`群「${g.name}」密钥已轮换到第 ${epoch} 版`);
+    }
+    if (S.net) S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'key', epoch, ts: Date.now() });
+  }
+
+  async function handleGroupSyncReq(p) {
+    const g = S.groups.get(p.gid);
+    if (!g || !p.proof) return;
+    const requester = groupMember(g, p.from);
+    if (!requester) return;
+    const now = Date.now();
+    const rl = gSyncRate.get(p.gid + ':' + p.from) || 0;
+    if (now - rl < 1500) return;
+    // 证明校验：请求者必须持有某版权限内的群密钥（非成员无法伪造）
+    let proofOk = false;
+    const keysDesc = g.keys.slice().sort((a, b) => Number(b.epoch) - Number(a.epoch));
+    for (const kr of keysDesc) {
+      if (Number(kr.epoch) < (Number(requester.joinEpoch) || 1)) continue;
+      const raw = await unwrapGroupKey(g, kr);
+      if (!raw) continue;
+      try {
+        const pl = await C.openJSONWithKey(p.proof, raw, C.groupAad(g.gid, kr.epoch, 'proof'));
+        if (pl && pl.gid === g.gid && pl.from === p.from) { proofOk = true; break; }
+      } catch (_) {}
+    }
+    if (!proofOk) return;
+    gSyncRate.set(p.gid + ':' + p.from, now);
+    // 只提供：最近 24 小时内、不早于请求者加入时间、且密钥版本不早于其加入版本的消息
+    const cutoff = Math.max(now - GROUP_SYNC_WINDOW, Number(requester.joinedAt) || 0, Number(p.since) || 0);
+    const reqEpoch = Number(requester.joinEpoch) || 1;
+    const maxMB = Math.max(1, Math.min(Number(S.gwLimit.maxFileMB) || 20, 200));
+    const byteCap = Math.min(GROUP_SYNC_MAX_MB, Math.max(0.5, maxMB * 0.6)) * 1024 * 1024;
+    const candidates = S.messages
+      .filter(m => m.gid === g.gid && m.dir !== 'sys' && m.env && typeof m.env.iv === 'string' && Number(m.ts) >= cutoff &&
+        Number(m.epoch) >= reqEpoch && groupMember(g, m.sender || S.ident.id))
+      .sort((a, b) => b.ts - a.ts);
+    const msgs = [];
+    let bytes = 0;
+    for (const m of candidates) {
+      if (msgs.length >= GROUP_SYNC_MAX_MSGS) break;
+      const size = (m.env && m.env.ct ? String(m.env.ct).length : 0) + 64;
+      if (msgs.length && bytes + size > byteCap) break;
+      bytes += size;
+      msgs.push({ mid: m.msgId, from: m.sender || S.ident.id, ts: m.ts, epoch: m.epoch, ct: m.env });
+    }
+    msgs.reverse();
+    const keys = [];
+    for (const kr of g.keys) {
+      if (Number(kr.epoch) < reqEpoch) continue; // 新成员拿不到加入前版本的密钥
+      const raw = await unwrapGroupKey(g, kr);
+      if (raw) keys.push({ epoch: Number(kr.epoch), key: C.b64(raw) });
+    }
+    const payload = {
+      gid: g.gid, name: g.name, owner: g.owner, epoch: g.epoch, members: g.members,
+      keys, messages: msgs
+    };
+    try {
+      const env = await C.sealJSON(payload, requester.pubB64); // 仅请求者本人私钥可解
+      S.net.send({ t: 'G_SYNC_DATA', from: S.ident.id, to: requester.id, mid: C.uuid(), ts: now, gid: g.gid, ct: env });
+    } catch (_) {}
+  }
+
+  async function handleGroupSyncData(p) {
+    const g = S.groups.get(p.gid);
+    if (!g || !p.ct || !groupMember(g, p.from)) return;
+    let pl;
+    try { pl = await C.openJSON(p.ct, S.privKey); } catch (_) { return; }
+    if (!pl || pl.gid !== g.gid) return;
+    const myM = groupMember(g, S.ident.id);
+    if (!myM) return;
+    const myJoinAt = Number(myM.joinedAt) || 0;
+    const myJoinEpoch = Number(myM.joinEpoch) || 1;
+    let changed = false;
+    const inEpoch = Number(pl.epoch) || 0;
+    if (inEpoch > g.epoch && pl.owner === g.owner) {
+      const incoming = sanitizeMembers(pl.members);
+      if (incoming && incoming.some(m => m.id === S.ident.id)) {
+        const nm = incoming.find(m => m.id === S.ident.id);
+        nm.joinedAt = myJoinAt;       // 自己的加入时间与版本不可被改写
+        nm.joinEpoch = myJoinEpoch;
+        g.epoch = inEpoch;
+        g.members = incoming;
+        if (typeof pl.name === 'string' && pl.name.trim()) g.name = pl.name.trim().slice(0, 30);
+        changed = true;
+      }
+    }
+    if (Array.isArray(pl.keys)) {
+      for (const k of pl.keys) {
+        if (!k || !Number.isFinite(Number(k.epoch))) continue;
+        const ep = Number(k.epoch);
+        if (ep < myJoinEpoch) continue;   // 加入前版本的密钥一律拒收
+        if (g.keys.some(x => Number(x.epoch) === ep)) continue;
+        const raw = C.unb64(String(k.key || ''));
+        if (raw.length !== 32) continue;
+        await addGroupKey(g, ep, raw);
+        changed = true;
+      }
+    }
+    const cutoff = Math.max(Date.now() - GROUP_SYNC_WINDOW, myJoinAt);
+    const existing = new Set(S.messages.map(m => m.msgId));
+    let added = 0;
+    for (const m of (Array.isArray(pl.messages) ? pl.messages : [])) {
+      if (!m || typeof m.mid !== 'string' || !m.ct || typeof m.ct.iv !== 'string' || typeof m.ct.ct !== 'string') continue;
+      if (existing.has(m.mid)) continue;
+      if (!C.validId(m.from) || !groupMember(g, m.from)) continue;
+      const ts = Number(m.ts) || 0;
+      const epoch = Number(m.epoch) || 0;
+      if (ts < cutoff) continue;          // 离线重连最多同步最近 24 小时，且不早于本人加入
+      if (epoch < myJoinEpoch) continue;  // 加入前版本密钥的密文一律拒收
+      const rec = {
+        msgId: m.mid, peerId: 'g:' + g.gid, gid: g.gid,
+        dir: m.from === S.ident.id ? 'out' : 'in',
+        sender: m.from, env: m.ct, epoch, ts,
+        status: m.from === S.ident.id ? 'acked' : 'ok', synced: true
+      };
+      S.messages.push(rec);
+      existing.add(m.mid);
+      try { await DB.putMessage(rec); } catch (_) {}
+      const raw = await getGroupKey(g, epoch);
+      if (raw) {
+        try { S.plainCache.set(m.mid, await C.openJSONWithKey(m.ct, raw, C.groupAad(g.gid, epoch, 'msg'))); } catch (_) {}
+      }
+      added++;
+    }
+    if (changed || added) {
+      S.messages.sort((a, b) => a.ts - b.ts);
+      await persistGroups();
+      if (S.activePeer === 'g:' + g.gid) renderMessages();
+      else if (added) S.unread.set('g:' + g.gid, (S.unread.get('g:' + g.gid) || 0) + added);
+      renderContacts();
+      if (added) toast(`已通过成员协同同步 ${added} 条群消息`);
+    }
+  }
+
+  async function handleGroupMsg(p) {
+    const g = S.groups.get(p.gid);
+    if (!g || !p.ct || typeof p.ct.iv !== 'string' || typeof p.ct.ct !== 'string') return;
+    if (!groupMember(g, p.from)) return; // 只接受当前群成员的群消息
+    const ack = () => S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'msg', ts: Date.now() });
+    if (S.messages.some(m => m.msgId === p.mid)) { ack(); return; }
+    const meM = groupMember(g, S.ident.id);
+    const epoch = Number(p.epoch) || 0;
+    if (meM && epoch < (Number(meM.joinEpoch) || 1)) { ack(); return; }
+    const rec = {
+      msgId: p.mid, peerId: 'g:' + g.gid, gid: g.gid, dir: 'in', sender: p.from,
+      env: p.ct, epoch, ts: Number(p.ts) || Date.now(), status: 'ok'
+    };
+    try { await DB.putMessage(rec); } catch (_) { return; }
+    S.messages.push(rec);
+    const rawKey = await getGroupKey(g, epoch);
+    if (rawKey) {
+      try { S.plainCache.set(p.mid, await C.openJSONWithKey(p.ct, rawKey, C.groupAad(g.gid, epoch, 'msg'))); } catch (_) {}
+    }
+    ack();
+    const target = 'g:' + g.gid;
+    if (S.activePeer === target) { renderMessages(); renderContacts(); }
+    else {
+      S.unread.set(target, (S.unread.get(target) || 0) + 1);
+      renderContacts();
+      toast(`群「${g.name}」收到加密消息`);
+    }
+  }
+
+  async function handleGroupRevoke(p) {
+    const g = S.groups.get(p.gid);
+    if (!g || !p.ct || !groupMember(g, p.from)) return;
+    const epoch = Number(p.epoch) || 0;
+    const rawKey = await getGroupKey(g, epoch);
+    if (!rawKey) return;
+    let pl;
+    try { pl = await C.openJSONWithKey(p.ct, rawKey, C.groupAad(g.gid, epoch, 'revoke')); } catch (_) { return; }
+    if (!pl || typeof pl.targetMid !== 'string' || pl.targetMid.length < 16) return;
+    const rec = S.messages.find(m => m.msgId === pl.targetMid && m.gid === g.gid);
+    if (rec) {
+      const nm = memberDisplayName(g, rec.sender || p.from);
+      await dropMessage(pl.targetMid);
+      await addLocalNotice('g:' + g.gid, `${nm} 撤回了一条消息`);
+      if (S.activePeer === 'g:' + g.gid) renderMessages();
+      renderContacts();
+    }
+    S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'revoke', ts: Date.now() });
+  }
+
+  // ---- 群聊界面 ----
+  function openNewGroup() {
+    const box = $('group-member-pick');
+    if (!box) return;
+    box.innerHTML = '';
+    const list = [...S.contacts.values()].filter(c => c.id !== S.ident.id && !isBlacklisted(c.id));
+    if (!list.length) box.append(el('div', 'muted', '还没有好友，请先添加好友再建群'));
+    for (const c of list) {
+      const row = el('label', 'group-pick-item');
+      const cb = el('input');
+      cb.type = 'checkbox'; cb.value = c.id; cb.className = 'group-pick-cb';
+      row.append(cb, document.createTextNode(` ${c.name} · ${c.id}`));
+      box.append(row);
+    }
+    $('group-name-input').value = '';
+    $('group-new-msg').textContent = '';
+    modal('modal-group-new', true);
+  }
+
+  function openGroupInfo() {
+    const g = groupOf(S.activePeer);
+    if (!g) return;
+    S.detailGroup = g;
+    renderGroupInfo();
+    modal('modal-group', true);
+  }
+
+  function renderGroupInfo() {
+    const g = S.detailGroup;
+    if (!g || !S.groups.has(g.gid)) return;
+    $('gi-name').textContent = g.name;
+    $('gi-meta').textContent = `群 ID ${g.gid} · ${g.members.length} 人 · 群密钥第 ${g.epoch} 版 · 我加入于 ${dateStr(g.joinAt)}`;
+    const isOwner = g.owner === S.ident.id;
+    const box = $('gi-members');
+    box.innerHTML = '';
+    for (const m of g.members) {
+      const row = el('div', 'group-member-row');
+      const label = m.id === S.ident.id ? '我' : (m.name || m.id);
+      row.append(el('span', 'gm-name', label));
+      row.append(el('span', 'gm-id cxk-mono', m.id));
+      if (m.role === 'owner') row.append(el('span', 'cxk-badge on', '群主'));
+      else if (m.id === S.ident.id) row.append(el('span', 'cxk-badge on', '我'));
+      if (m.id !== S.ident.id) {
+        row.append(el('span', 'gm-state', isOnline(m.id) ? '在线' : '离线'));
+        if (isOwner) {
+          const rm = el('button', 'msg-act cancel', '移出');
+          rm.onclick = async () => { if (await removeGroupMember(g.gid, m.id)) renderGroupInfo(); };
+          row.append(rm);
+        }
+      }
+      box.append(row);
+    }
+    $('gi-owner-tools').classList.toggle('hidden', !isOwner);
+    if (isOwner) {
+      const sel = $('group-invite-select');
+      const prev = sel.value;
+      sel.innerHTML = '';
+      const candidates = [...S.contacts.values()].filter(c => !groupMember(g, c.id));
+      if (!candidates.length) sel.append(new Option('暂无可邀请的好友', ''));
+      for (const c of candidates) sel.append(new Option(`${c.name} · ${c.id}`, c.id));
+      if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+    }
+    $('gi-policy').textContent = '端到端安全：仅群成员持有群密钥（各自用公钥密封保存，网关不可见）。新成员加入即轮换群密钥，只能解密加入之后的消息；离线成员重新上线后最多同步最近 24 小时的消息；任一在线成员都可为其他成员协同补全密文（共建共享），转发网关始终零存储。';
   }
 
   // ---------- 联系人 ----------
@@ -592,41 +1268,81 @@
   function renderContacts() {
     const box = $('contact-list');
     box.innerHTML = '';
-    if (S.contacts.size === 0) {
-      const e = el('div', 'contact-empty', '暂无好友\n\n点击「＋ 加好友」扫码或输入对方 10 位 ID');
+    if (S.contacts.size === 0 && S.groups.size === 0) {
+      const e = el('div', 'contact-empty', '暂无好友\n\n点击「＋ 加好友」扫码或输入对方 10 位 ID，或「＋ 建群」创建加密群聊');
       e.style.whiteSpace = 'pre-line';
       box.append(e);
       return;
     }
-    const sorted = [...S.contacts.values()].sort((a, b) => {
-      const ma = lastMessage(a.id), mb = lastMessage(b.id);
-      return (mb ? mb.ts : b.addedAt) - (ma ? ma.ts : a.addedAt);
-    });
-    for (const c of sorted) {
-      const item = el('div', 'contact-item' + (S.activePeer === c.id ? ' active' : ''));
-      item.append(el('div', 'avatar', (c.name || c.id).slice(0, 1).toUpperCase()));
+    const entries = [];
+    for (const c of S.contacts.values()) {
+      const lm = lastMessage(c.id);
+      entries.push({ kind: 'c', item: c, target: c.id, ts: lm ? lm.ts : c.addedAt });
+    }
+    for (const g of S.groups.values()) {
+      const target = 'g:' + g.gid;
+      const lm = lastMessage(target);
+      entries.push({ kind: 'g', item: g, target, ts: lm ? lm.ts : (g.createdAt || 0) });
+    }
+    entries.sort((a, b) => b.ts - a.ts);
+    for (const e of entries) {
+      if (e.kind === 'c') {
+        const c = e.item;
+        const item = el('div', 'contact-item' + (S.activePeer === c.id ? ' active' : ''));
+        item.dataset.target = c.id;
+        item.append(el('div', 'avatar', (c.name || c.id).slice(0, 1).toUpperCase()));
+        const meta = el('div', 'contact-meta');
+        const top = el('div');
+        top.append(el('span', 'contact-name', c.name));
+        if (isOnline(c.id)) {
+          const b = el('span', 'cxk-badge on', isSelfId(c.id) ? '本机' : '在线');
+          b.style.marginLeft = '6px';
+          top.append(b);
+        }
+        if (S.unread.get(c.id)) {
+          const b = el('span', 'cxk-badge on', String(S.unread.get(c.id)));
+          b.style.marginLeft = '6px';
+          top.append(b);
+        }
+        meta.append(top);
+        meta.append(el('div', 'contact-id', c.id));
+        const last = lastMessage(c.id);
+        if (last) meta.append(el('div', 'contact-preview',
+          last.dir === 'out' ? (last.status === 'pending'
+            ? (isOnline(c.id) ? '我：等待对方确认' : '我：留存本地 · 待上线补发')
+            : '我：已加密消息') : '收到加密消息'));
+        item.append(meta);
+        item.onclick = () => openChat(c.id);
+        box.append(item);
+        continue;
+      }
+      const g = e.item;
+      const target = e.target;
+      const item = el('div', 'contact-item' + (S.activePeer === target ? ' active' : ''));
+      item.dataset.target = target;
+      item.dataset.gid = g.gid;
+      item.append(el('div', 'avatar group-avatar', '群'));
       const meta = el('div', 'contact-meta');
       const top = el('div');
-      top.append(el('span', 'contact-name', c.name));
-      if (isOnline(c.id)) {
-        const b = el('span', 'cxk-badge on', isSelfId(c.id) ? '本机' : '在线');
-        b.style.marginLeft = '6px';
-        top.append(b);
-      }
-      if (S.unread.get(c.id)) {
-        const b = el('span', 'cxk-badge on', String(S.unread.get(c.id)));
+      top.append(el('span', 'contact-name', g.name));
+      const gb = el('span', 'cxk-badge on', '群聊');
+      gb.style.marginLeft = '6px';
+      top.append(gb);
+      if (S.unread.get(target)) {
+        const b = el('span', 'cxk-badge on', String(S.unread.get(target)));
         b.style.marginLeft = '6px';
         top.append(b);
       }
       meta.append(top);
-      meta.append(el('div', 'contact-id', c.id));
-      const last = lastMessage(c.id);
-      if (last) meta.append(el('div', 'contact-preview',
-        last.dir === 'out' ? (last.status === 'pending'
-          ? (isOnline(c.id) ? '我：等待对方确认' : '我：留存本地 · 待上线补发')
-          : '我：已加密消息') : '收到加密消息'));
+      meta.append(el('div', 'contact-id', `${g.members.length} 人 · 群密钥 v${g.epoch}`));
+      const last = lastMessage(target);
+      if (last) {
+        const sender = last.dir === 'in' ? memberDisplayName(g, last.sender || '') + '：' : '我：';
+        meta.append(el('div', 'contact-preview',
+          last.dir === 'out' && last.status === 'pending' ? '我：群消息待成员确认' : sender + '已加密群消息'));
+      }
       item.append(meta);
-      item.onclick = () => openChat(c.id);
+      item.onclick = () => openChat(target);
       box.append(item);
     }
   }
@@ -642,9 +1358,13 @@
       return;
     }
     if (S.seenMids.has(p.mid)) {
-      // 重发的 MSG/REVOKE 仍须补发回执，否则对方 ACK 丢失后会永远停在待确认
+      // 重发的 MSG/REVOKE/群聊包仍须补发回执，否则对方队列会一直等待确认
       if (p.t === 'MSG') S.net.send({ t: 'ACK', from: S.ident.id, to: p.from, mid: p.mid, ts: Date.now() });
       else if (p.t === 'REVOKE') S.net.send({ t: 'REVOKE_ACK', from: S.ident.id, to: p.from, mid: p.mid, ts: Date.now() });
+      else if (p.t === 'GMSG') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'msg', ts: Date.now() });
+      else if (p.t === 'G_INVITE') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'invite', ts: Date.now() });
+      else if (p.t === 'G_KEY') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'key', epoch: p.epoch, ts: Date.now() });
+      else if (p.t === 'G_REVOKE') S.net.send({ t: 'G_ACK', from: S.ident.id, to: p.from, mid: C.uuid(), ackMid: p.mid, kind: 'revoke', ts: Date.now() });
       return;
     }
     S.seenMids.add(p.mid);
@@ -669,6 +1389,41 @@
     }
 
     refreshPresence(p.from);
+
+    // ---------- 群聊协议包 ----------
+    if (p.t === 'G_INVITE') { await handleGroupInvite(p); return; }
+    if (p.t === 'G_KEY') { await handleGroupKey(p); return; }
+    if (p.t === 'G_SYNC_REQ') { await handleGroupSyncReq(p); return; }
+    if (p.t === 'G_SYNC_DATA') { await handleGroupSyncData(p); return; }
+    if (p.t === 'GMSG') { await handleGroupMsg(p); return; }
+    if (p.t === 'G_REVOKE') { await handleGroupRevoke(p); return; }
+    if (p.t === 'G_REMOVED') {
+      const g = S.groups.get(p.gid);
+      if (g && p.from === g.owner) await removeGroupLocal(g.gid, '你已被移出群聊「' + g.name + '」');
+      return;
+    }
+    if (p.t === 'G_ACK') {
+      const kind = p.kind || 'msg';
+      const ackMid = p.ackMid || p.mid;
+      if (kind === 'msg') {
+        await dropOutbox(it => it.kind === 'msg' && it.mid === ackMid && it.to === p.from);
+        const rec = S.messages.find(m => m.msgId === ackMid && m.gid);
+        if (rec) {
+          if (Array.isArray(rec.await)) rec.await = rec.await.filter(id => id !== p.from);
+          if (!rec.await || rec.await.length === 0) { rec.status = 'acked'; delete rec.await; }
+          await DB.putMessage(rec);
+          renderContacts();
+          if (S.activePeer === rec.peerId) renderMessages();
+        }
+      } else if (kind === 'revoke') {
+        await dropOutbox(it => it.kind === 'revoke' && it.rid === ackMid && it.to === p.from);
+      } else if (kind === 'invite') {
+        await dropOutbox(it => it.kind === 'invite' && it.oid === ackMid && it.to === p.from);
+      } else if (kind === 'key') {
+        await dropOutbox(it => it.kind === 'key' && it.to === p.from && Number(it.epoch) === Number(p.epoch));
+      }
+      return;
+    }
 
     if (p.t === 'KEY_REQ') {
       if (!p.pubB64 || !C.validId(p.from)) return;
@@ -793,7 +1548,15 @@
     if (S.plainCache.has(rec.msgId)) return S.plainCache.get(rec.msgId);
     if (!S.privKey) return null;
     try {
-      const p = await C.openJSON(rec.env, S.privKey);
+      let p;
+      if (rec.gid) {
+        const g = S.groups.get(rec.gid);
+        const rawKey = g ? await getGroupKey(g, rec.epoch) : null;
+        if (!rawKey) return null;
+        p = await C.openJSONWithKey(rec.env, rawKey, C.groupAad(rec.gid, rec.epoch, 'msg'));
+      } else {
+        p = await C.openJSON(rec.env, S.privKey);
+      }
       S.plainCache.set(rec.msgId, p);
       return p;
     } catch (_) { return null; }
@@ -876,10 +1639,17 @@
     box.innerHTML = '';
     if (!S.activePeer) return;
     const c = S.contacts.get(S.activePeer);
-    $('chat-name').textContent = c ? c.name : S.activePeer;
-    $('chat-sub').textContent = S.activePeer +
-      (c && c.fp ? ' · 指纹 ' + c.fp.slice(0, 8) : '') +
-      (isSelfId(S.activePeer) ? ' · 本机加密备忘' : (isOnline(S.activePeer) ? ' · 在线' : ' · 离线'));
+    const g = groupOf(S.activePeer);
+    if (g) {
+      const onlineN = g.members.filter(m => m.id !== S.ident.id && isOnline(m.id)).length;
+      $('chat-name').textContent = g.name;
+      $('chat-sub').textContent = `群聊 · ${g.members.length} 人 · ${onlineN} 人在线 · 群密钥第 ${g.epoch} 版 · 端到端加密`;
+    } else {
+      $('chat-name').textContent = c ? c.name : S.activePeer;
+      $('chat-sub').textContent = S.activePeer +
+        (c && c.fp ? ' · 指纹 ' + c.fp.slice(0, 8) : '') +
+        (isSelfId(S.activePeer) ? ' · 本机加密备忘' : (isOnline(S.activePeer) ? ' · 在线' : ' · 离线'));
+    }
 
     const list = S.messages.filter(m => m.peerId === S.activePeer && m.status !== 'revoking');
     for (const rec of list) {
@@ -889,9 +1659,14 @@
       }
       const plain = await getPlain(rec);
       const row = el('div', 'msg-row ' + (rec.dir === 'out' ? 'out' : 'in'));
+      if (g && rec.dir === 'in') {
+        row.append(el('div', 'msg-sender', memberDisplayName(g, rec.sender || '') + (rec.synced ? ' · 协同同步' : '')));
+      }
       const bubble = el('div', 'msg-bubble');
       if (!plain) {
-        bubble.textContent = '🔒 加密消息（解锁私钥后查看）';
+        bubble.textContent = rec.gid
+          ? (S.privKey ? '🔒 群消息（等待群密钥同步或密钥版本不匹配）' : '🔒 加密消息（解锁私钥后查看）')
+          : '🔒 加密消息（解锁私钥后查看）';
       } else if (plain.kind === 'text') {
         bubble.textContent = plain.text;
       } else if (plain.kind === 'image' || plain.kind === 'video') {
@@ -919,13 +1694,23 @@
         bubble.textContent = '[不支持的消息类型]';
       }
       row.append(bubble);
-      const status = rec.dir === 'out'
-        ? (rec.status === 'acked' ? '已送达'
-          : rec.status === 'pending' ? (isOnline(rec.peerId)
-            ? '已发出 · 等待对方确认（本机留存自动补发）'
-            : '对方不在线 · 消息先留存本地，等对方上线后会自动补发')
-          : '已加密发出')
-        : '已解密';
+      let status;
+      if (rec.dir === 'out') {
+        if (rec.status === 'acked') status = '已送达';
+        else if (rec.status === 'pending') {
+          if (g) {
+            const waiting = Array.isArray(rec.await) && rec.await.length ? rec.await.length : g.members.length - 1;
+            const anyOnline = g.members.some(m => m.id !== S.ident.id && isOnline(m.id));
+            status = anyOnline
+              ? `已发出 · 等待 ${waiting} 位成员确认（离线成员上线后自动同步）`
+              : `成员暂不在线 · 消息留存本地，上线后自动补发/协同同步`;
+          } else {
+            status = isOnline(rec.peerId)
+              ? '已发出 · 等待对方确认（本机留存自动补发）'
+              : '对方不在线 · 消息先留存本地，等对方上线后会自动补发';
+          }
+        } else status = '已加密发出';
+      } else status = rec.synced ? '已解密 · 经成员协同同步' : '已解密';
       row.append(el('div', 'msg-meta', `${timeStr(rec.ts)} · ${status}`));
 
       const acts = el('div', 'msg-actions');
@@ -974,7 +1759,13 @@
     const n = S.messages.filter(m => m.dir === 'out' && m.status === 'pending' && m.peerId === S.activePeer).length;
     banner.classList.toggle('hidden', n === 0);
     if (n > 0) {
-      if (isOnline(S.activePeer)) {
+      const g = groupOf(S.activePeer);
+      if (g) {
+        const onlineN = g.members.filter(m => m.id !== S.ident.id && isOnline(m.id)).length;
+        $('pending-banner-text').textContent = onlineN > 0
+          ? `${n} 条群消息已发出，等待成员确认；离线成员上线后将通过本地队列或成员协同同步补全（最多最近 24 小时）`
+          : `${n} 条群消息已留存本地，其他成员上线后会自动补发/协同同步`;
+      } else if (isOnline(S.activePeer)) {
         $('pending-banner-text').textContent = `${n} 条消息已加密发出，等待对方确认；未确认前留存本机并自动补发`;
       } else {
         $('pending-banner-text').textContent = n > 1
@@ -1016,6 +1807,32 @@
       toast('已撤回该消息');
       return;
     }
+    if (rec.gid) {
+      // 群聊撤回：用群密钥加密撤回指令，分发给全体成员（离线成员上线后由队列补发）
+      const g = S.groups.get(rec.gid);
+      if (!g) { toast('群聊不存在'); return; }
+      const rawKey = await getGroupKey(g, rec.epoch);
+      if (!rawKey) { toast('群密钥不可用，无法撤回'); return; }
+      try {
+        const ts = Date.now();
+        const ct = await C.sealJSONWithKey(
+          { action: 'REVOKE', targetMid: rec.msgId, gid: g.gid },
+          rawKey, C.groupAad(g.gid, rec.epoch, 'revoke')
+        );
+        const members = g.members.filter(m => m.id !== S.ident.id);
+        await dropMessage(rec.msgId);
+        for (const m of members) {
+          S.goutbox.push({ oid: C.uuid(), rid: C.uuid(), kind: 'revoke', gid: g.gid, to: m.id, targetMid: rec.msgId, epoch: rec.epoch, ct, ts });
+        }
+        await persistGoutbox();
+        await addLocalNotice('g:' + g.gid, '你撤回了一条消息');
+        flushGroupOutbox();
+        renderMessages();
+        renderContacts();
+        toast('已撤回该群消息，成员端将删除本地副本（离线成员上线后同步）');
+      } catch (e) { toast('撤回失败：' + e.message); }
+      return;
+    }
     const c = S.contacts.get(rec.peerId);
     if (!c) { toast('好友公钥不存在'); return; }
     try {
@@ -1042,6 +1859,12 @@
 
   async function sendPayload(plainObj) {
     const peerId = S.activePeer;
+    if (isGroupTarget(peerId)) {
+      const g = S.groups.get(targetGid(peerId));
+      if (!g) { toast('群聊不存在'); return; }
+      await sendGroupPayload(g, plainObj);
+      return;
+    }
     const c = S.contacts.get(peerId);
     if (!c) { toast('请先添加对方为好友'); return; }
     try {
@@ -1144,7 +1967,13 @@
     $('chat-view').classList.remove('hidden');
     $('chat-empty').classList.add('hidden');
     $('msg-input').focus();
-    probePeer(id);
+    if (isGroupTarget(id)) {
+      const g = S.groups.get(targetGid(id));
+      if (g) for (const m of g.members) if (m.id !== S.ident.id) probePeer(m.id);
+      requestGroupSync(true, targetGid(id));
+    } else {
+      probePeer(id);
+    }
     renderContacts();
     renderMessages();
   }
@@ -1484,6 +2313,12 @@
     S.plainCache.clear();
     S.probeAt.clear();
     S.requests = [];
+    // 清除内存中的群密钥明文（磁盘上只留各自公钥密封的副本，解锁后将重新解封）
+    for (const k of S.groupKeys.values()) { if (k && typeof k.fill === 'function') k.fill(0); }
+    S.groupKeys.clear();
+    S.groupSyncAt.clear();
+    S.goutbox = [];
+    S.netWasOnline = false;
     stopRetryLoop();
     stopStatsLoop();
     if (S.net) S.net.stop();
@@ -1504,6 +2339,9 @@
     S.contacts.clear(); S.messages = []; S.plainCache.clear();
     S.requests = []; S.blacklist = []; S.adminStats = null;
     S.presence.clear(); S.probeAt.clear();
+    for (const k of S.groupKeys.values()) { if (k && typeof k.fill === 'function') k.fill(0); }
+    S.groups.clear(); S.groupKeys.clear(); S.goutbox = []; S.groupSyncAt.clear();
+    S.activePeer = null; S.detailGroup = null; S.netWasOnline = false;
     await DB.destroyEverything();
     modal('modal-destroy', false);
     showView('destroyed');
@@ -1698,6 +2536,31 @@
     $('btn-back').onclick = backFromChat;
     $('btn-add-friend').onclick = () => { $('add-msg').textContent = ''; modal('modal-add', true); };
     $('btn-empty-add').onclick = () => { $('add-msg').textContent = ''; modal('modal-add', true); };
+    $('btn-new-group').onclick = openNewGroup;
+    $('btn-empty-group').onclick = openNewGroup;
+    $('btn-create-group').onclick = async () => {
+      const name = $('group-name-input').value.trim();
+      const ids = [...document.querySelectorAll('#group-member-pick .group-pick-cb:checked')].map(x => x.value);
+      if (!ids.length) { $('group-new-msg').textContent = '请至少选择一位好友'; return; }
+      const g = await createGroup(name, ids);
+      if (!g) { $('group-new-msg').textContent = '创建失败：请确认已选择好友并连接网关'; return; }
+      modal('modal-group-new', false);
+      setTab('chats');
+      openChat('g:' + g.gid);
+    };
+    $('btn-group-invite').onclick = async () => {
+      const g = S.detailGroup;
+      if (!g) return;
+      const cid = $('group-invite-select').value;
+      $('gi-msg').textContent = '';
+      if (!cid) { $('gi-msg').textContent = '请选择要邀请的好友'; return; }
+      const ok = await addGroupMember(g.gid, cid);
+      if (ok) {
+        S.detailGroup = S.groups.get(g.gid) || g;
+        renderGroupInfo();
+        $('gi-msg').textContent = '已邀请并轮换群密钥：新成员只能看到加入之后的消息';
+      }
+    };
     $('btn-self-chat').onclick = () => ensureSelfContact(true);
     $('btn-self-chat-me').onclick = () => ensureSelfContact(true);
     $('btn-my-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
@@ -1776,8 +2639,9 @@
     $('btn-cancel-pending').onclick = () => cancelPending(S.activePeer);
     $('btn-save-confirm').onclick = confirmSavePlain;
 
-    // 好友详情
+    // 好友 / 群聊详情
     $('btn-chat-info').onclick = () => {
+      if (isGroupTarget(S.activePeer)) { openGroupInfo(); return; }
       const c = S.contacts.get(S.activePeer);
       if (!c) return;
       S.detailContact = c;
@@ -1873,8 +2737,50 @@
   }
   bind();
   boot();
-  // 仅供自动化测试（?test=1）直接校验附件上限逻辑，不参与正常用户界面
+  // 仅供自动化测试（?test=1）直接校验附件上限与群聊内部状态，不参与正常用户界面
   if (new URLSearchParams(location.search).get('test') === '1') {
-    window.__CXK_TEST__ = { handleAttachment, getLimit: () => ({ ...S.gwLimit }) };
+    window.__CXK_TEST__ = {
+      handleAttachment,
+      getLimit: () => ({ ...S.gwLimit }),
+      groupDebug: (gidOrName) => {
+        const g = S.groups.get(gidOrName) || [...S.groups.values()].find(x => x.name === gidOrName);
+        if (!g) return null;
+        const target = 'g:' + g.gid;
+        return {
+          gid: g.gid, name: g.name, owner: g.owner, epoch: g.epoch, joinAt: g.joinAt,
+          keys: g.keys.map(k => Number(k.epoch)),
+          members: g.members.map(m => ({ id: m.id, name: m.name, role: m.role, joinedAt: m.joinedAt, joinEpoch: m.joinEpoch })),
+          outbox: S.goutbox.length,
+          msgs: S.messages.filter(m => m.peerId === target && m.dir !== 'sys').map(m => ({ msgId: m.msgId, dir: m.dir, sender: m.sender, ts: m.ts, epoch: m.epoch, status: m.status, synced: !!m.synced }))
+        };
+      },
+      groupSync: (gid, peerId = '') => requestGroupSync(true, gid || '', peerId, true),
+      injectGroupMessage: injectGroupMessageForTest,
+      backdateGroup: async (gid, ageMs) => {
+        const g = S.groups.get(gid);
+        if (!g) return false;
+        g.joinAt -= ageMs;
+        g.createdAt -= ageMs;
+        for (const m of g.members) m.joinedAt -= ageMs;
+        await persistGroups();
+        return true;
+      }
+    };
+  }
+
+  async function injectGroupMessageForTest(gid, text, ageMs) {
+    const g = S.groups.get(gid);
+    if (!g) return null;
+    const rawKey = await getGroupKey(g, g.epoch);
+    if (!rawKey) return null;
+    const ts = Date.now() - ageMs;
+    const mid = C.uuid();
+    const plain = { kind: 'text', text, gid: g.gid, from: S.ident.id, ts, epoch: g.epoch };
+    const ct = await C.sealJSONWithKey(plain, rawKey, C.groupAad(g.gid, g.epoch, 'msg'));
+    const rec = { msgId: mid, peerId: 'g:' + g.gid, gid: g.gid, dir: 'out', sender: S.ident.id, env: ct, epoch: g.epoch, ts, status: 'acked' };
+    S.messages.push(rec);
+    S.plainCache.set(mid, plain);
+    await DB.putMessage(rec);
+    return mid;
   }
 })();
