@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.2.3"
+	appVersion  = "v1.2.4"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,16 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.2.4",
+		Date:    "2027-01-02",
+		Note:    "群聊改名 · 网关别名与优先级",
+		Items: []string{
+			"群聊支持改名：仅群主可修改群名（≤24 字），G_RENAME 同步全部在线成员，不影响群密钥与消息解密",
+			"网关至少保留一个，不能全部删除；可 ↑↓ 调整优先级，主用按列表顺序择优",
+			"添加/编辑网关可设置别名；默认网关 ws://183.129.231.254:38602 默认别名「创世者」",
+		},
+	},
 	{
 		Version: "v1.2.3",
 		Date:    "2027-01-01",

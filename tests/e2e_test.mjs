@@ -178,7 +178,7 @@ async function main() {
   mark('启动双网关 + 静态服务');
   const GATEWAY_BIN = process.env.GATEWAY_BIN || path.join(ROOT, 'gateway', process.platform === 'win32' ? 'cxhappy-gateway.exe' : 'cxhappy-gateway');
   if (!fs.existsSync(GATEWAY_BIN)) throw new Error('未找到 Go 网关二进制：' + GATEWAY_BIN + '，请先执行 gateway/build.bat（或 go build）');
-  spawnProc(GATEWAY_BIN, [], { PORT: String(GW1), HOST: '127.0.0.1', NAME: 'gw1', PEERS: `ws://127.0.0.1:${GW2}` });
+  const gw1Proc = spawnProc(GATEWAY_BIN, [], { PORT: String(GW1), HOST: '127.0.0.1', NAME: 'gw1', PEERS: `ws://127.0.0.1:${GW2}` });
   const gw2Proc = spawnProc(GATEWAY_BIN, [], { PORT: String(GW2), HOST: '127.0.0.1', NAME: 'gw2', PEERS: `ws://127.0.0.1:${GW1}` });
   await staticServer();
   let h1 = await waitHealth(GW1), h2 = await waitHealth(GW2);
@@ -644,35 +644,35 @@ async function main() {
   })`);
   check('多网关自动选用可用网关并显示不在线网关',
     gwView.badge.includes('已连 2/3') && gwView.badge.includes('主用') &&
-    gwView.summary.includes('自动选用可用网关') && gwView.summary.includes('不在线网关：ws://127.0.0.1:18099') &&
+    gwView.summary.includes('选用可用网关') && gwView.summary.includes('不在线网关：ws://127.0.0.1:18099') &&
     gwView.rows.filter(r => r.offline).length === 1 && gwView.primary === 1,
     `${gwView.badge} | ${gwView.summary}`);
 
-  // 删除全部网关，应提示至少配置一个网关才能通讯
+  // 尝试删除全部网关：必须至少保留一个，不能全删
   for (let k = 0; k < 3; k++) {
-    await I.evaluate('document.querySelector("#gateway-list .gateway-item button")?.click()');
+    await I.evaluate('document.querySelector("#gateway-list .gateway-item .gw-act:last-child")?.click()');
     await sleep(150);
   }
   const noGw = await I.evaluate(`({
+    rows: document.querySelectorAll("#gateway-list .gateway-item").length,
     warnShown: !document.getElementById("net-warning").classList.contains("hidden"),
-    warnText: document.getElementById("net-warning").textContent,
+    toast: document.getElementById("cxk-toast") ? document.getElementById("cxk-toast").textContent : "",
     badge: document.getElementById("badge-net").textContent,
     summary: document.getElementById("gw-summary").textContent
   })`);
-  check('未配置网关时提示至少配置一个网关才能通讯',
-    noGw.warnShown && noGw.warnText.includes('至少配置一个网关才能通讯') &&
-    noGw.badge === '未配置网关' && noGw.summary.includes('至少配置一个网关才能通讯'),
-    `${noGw.badge} | ${noGw.warnText.trim()}`);
-  // 只配置一个网关，验证 Top5 网关统计与一键设置提醒
+  check('网关至少保留一个，不能全部删除',
+    noGw.rows === 1 && !noGw.warnShown && noGw.badge.includes('0/1'),
+    `${noGw.badge} | 剩余 ${noGw.rows} 个 | ${noGw.toast}`);
+  // 添加 GW1 后验证 Top5 网关统计与一键设置提醒
   await I.evaluate(`document.getElementById("gw-input").value = "ws://127.0.0.1:${GW1}"; document.getElementById("btn-add-gw").click()`);
-  await waitUntil(I, 'document.getElementById("badge-net").textContent.includes("已连 1/1")', 'I single gateway', 80);
+  await waitUntil(I, 'document.getElementById("badge-net").textContent.includes("已连 1/2")', 'I single online gateway', 80);
   await waitUntil(I, 'document.getElementById("gw-top5").textContent.includes("gw2") && !document.getElementById("gw-top5-tip").classList.contains("hidden")', 'I top5 tip', 80);
   const top5View = await I.evaluate('({top5:document.getElementById("gw-top5").textContent, tip:document.getElementById("gw-top5-tip-text").textContent})');
   check('网关设置显示 Top5 使用最多的网关并提醒一键设置',
     top5View.top5.includes('gw1') && top5View.top5.includes('gw2') && top5View.tip.includes('一键设置'),
     top5View.tip.trim());
   await I.evaluate('document.getElementById("btn-setup-top").click()');
-  await waitUntil(I, 'document.getElementById("badge-net").textContent.includes("已连 2/2")', 'I one-click setup', 80);
+  await waitUntil(I, 'document.getElementById("badge-net").textContent.includes("已连 2/3")', 'I one-click setup', 80);
   check('一键设置补齐高频网关并恢复通讯',
     (await I.evaluate('document.getElementById("net-warning").classList.contains("hidden")')) &&
     (await I.evaluate('document.getElementById("badge-net").textContent')).includes('主用'));
@@ -1024,7 +1024,7 @@ async function main() {
   closeClient(Z, CDP16);
   closeClient(Wc, CDP17);
 
-  // 建立好友后停掉 gw2，验证主用网关故障自动切换
+  // 建立好友后停掉当前主用 gw1，验证按优先级自动切换到 gw2
   mark('主用网关故障切换');
   const infoI = await getInfo(I), infoJ = await getInfo(J);
   await I.evaluate('document.querySelector("#modal-qr .modal-close").click()');
@@ -1033,19 +1033,19 @@ async function main() {
   await importCode(J, infoI.code);
   await I.evaluate('document.querySelector("#contact-list .contact-item").click()');
   await J.evaluate('document.querySelector("#contact-list .contact-item").click()');
-  gw2Proc.kill('SIGKILL');
+  gw1Proc.kill('SIGKILL');
   await Promise.all([
-    waitUntil(I, 'document.getElementById("badge-net").textContent.includes("已连 1/2 · 主用 gw1")', 'I failover', 80),
+    waitUntil(I, 'document.getElementById("badge-net").textContent.includes("已连 1/3 · 主用 gw2")', 'I failover', 80),
     waitUntil(J, 'document.getElementById("badge-net").textContent.includes("已连 1/3")', 'J failover', 80)
   ]);
   const failoverText = '主用网关故障切换测试';
   await I.evaluate(`document.getElementById("msg-input").value = ${JSON.stringify(failoverText)}; document.getElementById("btn-send").click()`);
   await waitUntil(J, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(failoverText)})`, 'failover delivery', 80);
-  check('主用网关离线后自动切换并继续通讯', true, 'gw2 停止后经 gw1 送达');
+  check('主用网关离线后自动切换并继续通讯', true, 'gw1 停止后经 gw2 送达');
   closeClient(I, CDP9); closeClient(J, CDP10);
 
-  // 网关零落盘核查
-  const health = await waitHealth(GW1);
+  // 网关零落盘核查（故障切换后 gw1 已停止，查仍在运行的 gw2）
+  const health = await waitHealth(GW2);
   const gwFiles = fs.readdirSync(path.join(ROOT, 'gateway')).filter(f => {
     const ext = path.extname(f).toLowerCase();
     return fs.statSync(path.join(ROOT, 'gateway', f)).isFile() && ![ '.go', '.mod', '.sum', '.bat', '.sh', '.exe', '.json', '.syso' ].includes(ext);

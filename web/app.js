@@ -260,6 +260,18 @@
   // 公网默认部署地址：网页 http://183.129.231.254:38601/  默认网关 38602（可自行添加更多，降低默认复杂度）
   const DEFAULT_GATEWAY_HOST = '183.129.231.254';
   const DEFAULT_GATEWAY_PORTS = [38602];
+  // 默认网关别名：ws://183.129.231.254:38602 显示为「创世者」
+  const DEFAULT_GW_ALIASES = { 'ws://183.129.231.254:38602': '创世者' };
+  function normalizeSettings(st) {
+    const s = (st && Array.isArray(st.gateways)) ? st : { gateways: defaultGateways() };
+    s.gwAliases = { ...DEFAULT_GW_ALIASES, ...(s.gwAliases || {}) };
+    return s;
+  }
+  function gwAlias(url) {
+    const a = S.settings && S.settings.gwAliases && S.settings.gwAliases[url];
+    if (typeof a === 'string' && a.trim()) return a.trim();
+    return DEFAULT_GW_ALIASES[url] || '';
+  }
   function defaultGateways() {
     // 支持通过 ?gw=ws://host:port 预设网关，便于自定义/多网关部署
     const custom = [...new Set(new URLSearchParams(location.search).getAll('gw').filter(Boolean))];
@@ -296,7 +308,7 @@
         founder: !!founder
       };
       await DB.setKV('identity', rec);
-      await DB.setKV('settings', { gateways: defaultGateways() });
+      await DB.setKV('settings', normalizeSettings());
       ident.privRaw.fill(0);
       if (founder) {
         $('founder-pass').value = '';
@@ -327,7 +339,7 @@
     await DB.open();
     const ident = await DB.getKV('identity');
     const st = await DB.getKV('settings');
-    S.settings = (st && Array.isArray(st.gateways)) ? st : { gateways: defaultGateways() };
+    S.settings = normalizeSettings(st);
     const stickers = await DB.getKV('stickers');
     S.stickers = Array.isArray(stickers) ? stickers : [];
     S.founderGuest = false;
@@ -465,7 +477,7 @@
     let text;
     if (list.length === 0) text = '未配置网关';
     else if (ok.length === 0) text = `全部网关离线 (0/${list.length})`;
-    else text = `已连 ${ok.length}/${list.length} · 主用 ${active.gw || active.url.replace(/^wss?:\/\//, '')}`;
+    else text = `已连 ${ok.length}/${list.length} · 主用 ${gwAlias(active.url) || active.gw || active.url.replace(/^wss?:\/\//, '')}`;
     badge.append(document.createTextNode(text));
     $('net-warning').classList.toggle('hidden', list.length > 0);
     renderGateways();
@@ -831,6 +843,28 @@
     renderContacts();
     if (S.activePeer === 'g:' + gid) renderMessages();
     toast('已移出成员并轮换群密钥');
+    return true;
+  }
+
+  /** 群主修改群名：广播 G_RENAME 给全部在线成员，名称仅作展示，不影响群密钥与密文解密 */
+  async function renameGroup(gid, name) {
+    const g = S.groups.get(gid);
+    if (!g) return false;
+    if (g.owner !== S.ident.id) { toast('仅群主可修改群名'); return false; }
+    const clean = String(name || '').trim().slice(0, 24);
+    if (!clean) { toast('群名不能为空'); return false; }
+    const old = g.name;
+    g.name = clean;
+    await persistGroups();
+    if (S.net && S.net.online) {
+      for (const m of g.members) {
+        if (m.id === S.ident.id) continue;
+        S.net.send({ t: 'G_RENAME', from: S.ident.id, to: m.id, mid: C.uuid(), ts: Date.now(), gid, name: clean });
+      }
+    }
+    await addLocalNotice('g:' + gid, `群名已由「${old}」修改为「${clean}」`);
+    if (S.activePeer === 'g:' + gid) renderMessages();
+    toast('群聊已改名为「' + clean + '」');
     return true;
   }
 
@@ -1322,6 +1356,7 @@
       box.append(row);
     }
     $('gi-owner-tools').classList.toggle('hidden', !isOwner);
+    $('btn-gi-rename').classList.toggle('hidden', !isOwner);
     $('btn-gi-destroy').textContent = isOwner ? '解散群聊' : '退出群聊';
     if (isOwner) {
       const sel = $('group-invite-select');
@@ -1596,6 +1631,18 @@
     if (p.t === 'G_LEAVE') {
       // 成员主动退群：群主移出该成员并轮换群密钥
       if (p.from && C.validId(p.from)) await handleMemberLeave(p.gid, p.from);
+      return;
+    }
+    if (p.t === 'G_RENAME') {
+      // 群主改名：群名仅展示，不影响群密钥与消息解密
+      const g = S.groups.get(p.gid);
+      if (g && p.from === g.owner && typeof p.name === 'string' && p.name.trim()) {
+        g.name = p.name.trim().slice(0, 24);
+        await persistGroups();
+        if (S.detailGroup && S.detailGroup.gid === p.gid) renderGroupInfo();
+        if (S.activePeer === 'g:' + p.gid) renderMessages();
+        toast('群聊已改名为「' + g.name + '」');
+      }
       return;
     }
     if (p.t === 'G_ACK') {
@@ -2265,8 +2312,16 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.2.3';
+  const WEB_VERSION = 'v1.2.4';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.2.4', date: '2027-01-02', note: '群聊改名 · 网关别名与优先级',
+      items: [
+        '群聊支持改名：仅群主可修改群名（≤24 字），G_RENAME 同步全部在线成员，不影响群密钥与消息解密',
+        '网关至少保留一个，不能全部删除；可 ↑↓ 调整优先级，主用按列表顺序择优',
+        '添加/编辑网关可设置别名；默认网关 ws://183.129.231.254:38602 默认别名「创世者」'
+      ]
+    },
     {
       version: 'v1.2.3', date: '2027-01-01', note: '会话详情清空记录 · 创世者身份自愈',
       items: [
@@ -2359,6 +2414,12 @@
     renderGatewayLimit();
   }
 
+  function refreshGatewayStatus() {
+    renderNetStatus(S.settings.gateways.map(u => {
+      const c = S.net ? S.net.conns.get(u) : null;
+      return { url: u, ok: !!(c && c.ok), gw: c ? (c.gw || '') : '', latency: c ? (c.latency || 0) : 0, active: !!(S.net && S.net.activeUrl === u) };
+    }));
+  }
   function renderGateways() {
     const box = $('gateway-list');
     const sum = $('gw-summary');
@@ -2373,25 +2434,47 @@
         active: !!(S.net && c && c.ok && S.net.activeUrl === url)
       };
     });
-    for (const item of list) {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
       const row = el('div', 'gateway-item' + (item.ok ? '' : ' offline'));
+      row.append(el('span', 'gw-order', String(i + 1)));
       if (item.active) row.append(el('span', 'gw-primary', '主用'));
+      const alias = gwAlias(item.url);
+      if (alias) row.append(el('span', 'gw-alias', alias));
       row.append(el('span', 'gurl', item.url));
       if (item.gw) row.append(el('span', 'gw-tag', item.gw));
       row.append(el('span', 'gw-latency', item.ok ? item.latency + ' ms' : '--'));
       row.append(el('span', 'cxk-badge ' + (item.ok ? 'on' : 'off'), item.ok ? '在线' : '离线'));
-      const del = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm', '×');
-      del.title = '移除此网关';
+
+      const up = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '↑');
+      up.title = '提高优先级（越靠前越优先）';
+      up.disabled = i === 0;
+      up.onclick = () => moveGateway(i, -1);
+      const down = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '↓');
+      down.title = '降低优先级';
+      down.disabled = i === list.length - 1;
+      down.onclick = () => moveGateway(i, 1);
+      const edit = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '别名');
+      edit.title = '修改网关别名';
+      edit.onclick = async () => {
+        const a = await uiPrompt('设置网关别名（留空则取消别名）', gwAlias(item.url), { title: '网关别名', okText: '保存' });
+        if (a === null) return;
+        S.settings.gwAliases[item.url] = a.trim();
+        await DB.setKV('settings', S.settings);
+        refreshGatewayStatus();
+        toast(a.trim() ? '已设置别名「' + a.trim() + '」' : '已取消该网关别名');
+      };
+      const del = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '×');
+      del.title = list.length <= 1 ? '至少保留一个网关，不能全部删除' : '移除此网关';
       del.onclick = async () => {
+        if (S.settings.gateways.length <= 1) { toast('至少保留一个网关，不能全部删除'); return; }
         S.settings.gateways = S.settings.gateways.filter(u => u !== item.url);
         await DB.setKV('settings', S.settings);
         if (S.net) S.net.setGateways(S.settings.gateways);
-        renderNetStatus(S.settings.gateways.map(u => {
-          const c = S.net ? S.net.conns.get(u) : null;
-          return { url: u, ok: !!(c && c.ok), gw: c ? c.gw : '', latency: c ? c.latency : 0, active: !!(S.net && S.net.activeUrl === u) };
-        }));
+        refreshGatewayStatus();
+        toast('已移除网关' + (alias ? '「' + alias + '」' : ''));
       };
-      row.append(del);
+      row.append(up, down, edit, del);
       box.append(row);
     }
     const ok = list.filter(x => x.ok);
@@ -2401,13 +2484,25 @@
       sum.textContent = '至少配置一个网关才能通讯，请在下方添加 ws:// 或 wss:// 转发网关。';
     } else if (!ok.length) {
       sum.className = 'gw-summary warn';
-      sum.textContent = `全部网关离线，至少有一个网关在线才能通讯。不在线网关：${off.map(x => x.url).join('、')}`;
+      sum.textContent = `全部网关离线，至少有一个网关在线才能通讯。不在线网关：${off.map(x => (gwAlias(x.url) ? gwAlias(x.url) + ' ' : '') + x.url).join('、')}`;
     } else {
       const active = list.find(x => x.active) || ok[0];
       sum.className = 'gw-summary';
-      sum.textContent = `自动选用可用网关：${active.url}${active.gw ? '（' + active.gw + '）' : ''} · ${active.latency} ms` +
-        (off.length ? `；不在线网关：${off.map(x => x.url).join('、')}` : '；全部网关在线');
+      sum.textContent = `按优先级（列表顺序）选用可用网关：${gwAlias(active.url) ? '「' + gwAlias(active.url) + '」' : ''}${active.url}${active.gw ? '（' + active.gw + '）' : ''} · ${active.latency} ms` +
+        (off.length ? `；不在线网关：${off.map(x => (gwAlias(x.url) ? gwAlias(x.url) + ' ' : '') + x.url).join('、')}` : '；全部网关在线');
     }
+  }
+
+  /** 调整网关优先级（列表越靠前越优先），调整后立即按新顺序重选主用 */
+  async function moveGateway(idx, delta) {
+    const arr = S.settings.gateways;
+    const to = idx + delta;
+    if (to < 0 || to >= arr.length) return;
+    [arr[idx], arr[to]] = [arr[to], arr[idx]];
+    await DB.setKV('settings', S.settings);
+    if (S.net) { S.net.activeUrl = ''; S.net.setGateways(arr); }
+    refreshGatewayStatus();
+    toast('网关优先级已调整（列表越靠前越优先）');
   }
 
   function syncGatewayLimit(info) {
@@ -2483,16 +2578,19 @@
     } else toast('配置失败：' + lastErr);
   }
 
-  async function addGateway() {
-    const url = $('gw-input').value.trim();
-    if (!/^wss?:\/\/[^\s:]+(:\d+)?\/?$/i.test(url)) { toast('请输入合法的 ws:// 或 wss:// 网关地址'); return; }
-    if (S.settings.gateways.includes(url)) { toast('网关已存在'); return; }
+  async function addGateway(url, alias = '') {
+    if (!/^wss?:\/\/[^\s:]+(:\d+)?\/?$/i.test(url)) { toast('请输入合法的 ws:// 或 wss:// 网关地址'); return false; }
+    if (S.settings.gateways.includes(url)) { toast('网关已存在'); return false; }
+    const a = (alias || '').trim();
     S.settings.gateways.push(url);
+    if (a) S.settings.gwAliases[url] = a;
     await DB.setKV('settings', S.settings);
     if (S.net) S.net.setGateways(S.settings.gateways);
     $('gw-input').value = '';
+    $('gw-alias-input').value = '';
     renderGateways();
-    toast('已添加网关，正在连接');
+    toast('已添加网关' + (a ? '「' + a + '」' : '') + '，正在连接');
+    return true;
   }
 
   // ---------- 后台统计与 Top5 网关 ----------
@@ -2550,16 +2648,7 @@
         row.append(el('span', 'top5-count', (g.messages || 0) + ' 次'));
         if (g.addr && !S.settings.gateways.includes(g.addr)) {
           const add = el('button', 'cxk-btn cxk-btn-sm', '添加');
-          add.onclick = async () => {
-            S.settings.gateways.push(g.addr);
-            await DB.setKV('settings', S.settings);
-            if (S.net) S.net.setGateways(S.settings.gateways);
-            renderNetStatus(S.settings.gateways.map(u => {
-              const c = S.net ? S.net.conns.get(u) : null;
-              return { url: u, ok: !!(c && c.ok), gw: c ? c.gw : '', latency: c ? c.latency : 0, active: !!(S.net && S.net.activeUrl === u) };
-            }));
-            toast('已添加网关：' + g.addr);
-          };
+          add.onclick = () => addGateway(g.addr);
           row.append(add);
         }
         box.append(row);
@@ -2879,7 +2968,7 @@
       S.founderUnlocked = true;
       S.ident = null;
       const st = await DB.getKV('settings');
-      S.settings = (st && Array.isArray(st.gateways)) ? st : { gateways: defaultGateways() };
+      S.settings = normalizeSettings(st);
       openFounderConsole();
     };
     $('founder-pass').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-founder-create').click(); });
@@ -3101,6 +3190,14 @@
       if (S.activePeer === c.id) backFromChat();
       toast('已清空与 ' + c.name + ' 的会话内容');
     };
+    // 群主修改群名
+    $('btn-gi-rename').onclick = async () => {
+      const g = S.detailGroup;
+      if (!g || !S.groups.has(g.gid)) return;
+      const name = await uiPrompt('修改群聊名称（最多 24 字）', g.name, { title: '修改群名', okText: '保存' });
+      if (name === null) return;
+      if (await renameGroup(g.gid, name)) renderGroupInfo();
+    };
     // 清空当前会话内容（群聊）：仅删除本群本机消息，群成员身份与群密钥保留、不清退群聊
     $('btn-gi-clear').onclick = async () => {
       const g = S.detailGroup;
@@ -3152,7 +3249,10 @@
       $('gateway-card').scrollIntoView({ behavior: 'smooth', block: 'center' });
       $('gw-input').focus();
     };
-    $('btn-add-gw').onclick = addGateway;
+    $('btn-add-gw').onclick = () => addGateway($('gw-input').value.trim(), $('gw-alias-input').value.trim());
+    for (const id of ['gw-input', 'gw-alias-input']) {
+      $(id).addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-add-gw').click(); });
+    }
     $('btn-block-id').onclick = async () => {
       const id = $('blacklist-input').value.trim().toLowerCase();
       if (await blockId(id)) $('blacklist-input').value = '';

@@ -63,13 +63,15 @@ window.CXKNet = class CXKNet {
     this._notify();
   }
 
-  /** 自动择优：主用仍在线则保持稳定，否则选延迟最低的在线网关 */
+  /** 按配置优先级（网关列表顺序）择优：主用仍在线则保持稳定，否则选优先级最高的在线网关，同优先级按延迟 */
   _pickActive() {
+    const order = new Map(this.gateways.map((u, i) => [u, i]));
     const online = [...this.conns.entries()].filter(([, c]) =>
       c.ok && c.ws.readyState === WebSocket.OPEN
     );
     if (this.activeUrl && online.some(([u]) => u === this.activeUrl)) return;
-    online.sort((a, b) => (a[1].latency || 99999) - (b[1].latency || 99999));
+    online.sort((a, b) => (order.get(a[0]) ?? 99999) - (order.get(b[0]) ?? 99999) ||
+      (a[1].latency || 99999) - (b[1].latency || 99999));
     this.activeUrl = online.length ? online[0][0] : '';
   }
 
