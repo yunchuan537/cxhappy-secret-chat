@@ -181,8 +181,12 @@ async function main() {
   spawnProc(GATEWAY_BIN, [], { PORT: String(GW1), HOST: '127.0.0.1', NAME: 'gw1', PEERS: `ws://127.0.0.1:${GW2}` });
   const gw2Proc = spawnProc(GATEWAY_BIN, [], { PORT: String(GW2), HOST: '127.0.0.1', NAME: 'gw2', PEERS: `ws://127.0.0.1:${GW1}` });
   await staticServer();
-  const h1 = await waitHealth(GW1), h2 = await waitHealth(GW2);
-  await sleep(700);
+  let h1 = await waitHealth(GW1), h2 = await waitHealth(GW2);
+  for (let i = 0; i < 40 && !(h1.peers >= 1 && h2.peers >= 1); i++) {
+    await sleep(150);
+    h1 = await fetchT(`http://127.0.0.1:${GW1}/health`).then(r => r.json());
+    h2 = await fetchT(`http://127.0.0.1:${GW2}/health`).then(r => r.json());
+  }
   check('双网关启动且仅内存路由', h1.storage === 'memory-only' && !h1.persistence && h2.storage === 'memory-only', `gw1 peers=${h1.peers}`);
   check('网关互联建立', h1.peers >= 1 && h2.peers >= 1, `gw1=${h1.peers}, gw2=${h2.peers}`);
 

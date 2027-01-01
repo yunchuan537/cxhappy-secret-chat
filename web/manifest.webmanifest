@@ -1,7 +1,7 @@
 {
   "name": "创想.密聊",
   "short_name": "密聊",
-  "description": "创想快客第001款 · 端到端加密、私钥仅存本地、网关零存储的免费密聊应用",
+  "description": "创想happy第001款 · 端到端加密、私钥仅存本地、去中心化网关零存储的免费密聊应用",
   "start_url": "./index.html",
   "display": "standalone",
   "orientation": "portrait-primary",

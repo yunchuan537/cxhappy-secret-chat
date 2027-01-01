@@ -1,5 +1,5 @@
-/* 创想快客 · 离线缓存（不缓存任何用户数据，仅缓存静态程序文件） */
-const CACHE = 'cxk-secret-chat-static-v2';
+/* 创想happy · 离线缓存（不缓存任何用户数据，仅缓存静态程序文件） */
+const CACHE = 'cxk-secret-chat-static-v3';
 const ASSETS = [
   './', './index.html', './app.css', './crypto.js', './store.js', './net.js', './app.js',
   './icon.svg', './manifest.webmanifest', './vendor/qrcode.js', './vendor/jsQR.js',
