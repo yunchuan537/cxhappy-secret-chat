@@ -29,8 +29,8 @@
       const iter = Number(parts[2]);
       const salt = C.unb64(parts[3]);
       const want = C.unb64(parts[4]);
-      const key = await crypto.subtle.importKey('raw', C.utf8(pass), 'PBKDF2', false, ['deriveBits']);
-      const bits = await crypto.subtle.deriveBits(
+      const key = await C.subtle.importKey('raw', C.utf8(pass), 'PBKDF2', false, ['deriveBits']);
+      const bits = await C.subtle.deriveBits(
         { name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, key, want.length * 8
       );
       return ctEqual(new Uint8Array(bits), want);
@@ -2734,6 +2734,14 @@
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  // HTTP（非安全上下文）没有 crypto.subtle：已在启动页显式说明已切换内置 JS 加密引擎
+  if (C.engine !== 'webcrypto') {
+    const note = $('setup-engine-note');
+    if (note) {
+      note.textContent = '当前以 HTTP 访问（非安全上下文），已启用内置 JavaScript 加密引擎：算法与格式同原生 WebCrypto 一致，可与 HTTPS / App 端互通';
+      note.classList.remove('hidden');
+    }
   }
   bind();
   boot();

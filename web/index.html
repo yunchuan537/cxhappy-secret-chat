@@ -27,6 +27,7 @@
     </div>
     <button id="btn-create-id" class="cxk-btn cxk-btn-primary cxk-btn-block setup-cta">生成我的密聊身份</button>
     <p class="setup-note">身份与密钥在本机生成，不经过任何服务器<br>端到端加密安全传输 · 共建共享 · 不依赖任何中心化设施设备<br>创想happy出品 · 第 001 款 · 免费使用</p>
+    <p id="setup-engine-note" class="setup-note setup-engine-note hidden"></p>
   </div>
 </section>
 
@@ -515,6 +516,7 @@
 
 <script src="vendor/qrcode.js"></script>
 <script src="vendor/jsQR.js"></script>
+<script src="crypto-fallback.js"></script>
 <script src="crypto.js"></script>
 <script src="store.js"></script>
 <script src="net.js"></script>

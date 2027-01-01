@@ -37,6 +37,7 @@
 - 二次密码**不保存、不上传**。设置时会明确提醒：*丢失将无法找回，本地私钥将永久无法解密*。这不是缺陷，而是承诺——没有任何后门能替你解开它。
 - 支持**一键销毁身份**：私钥、密文、联系人、待发队列全部抹除，应用回到初始状态。
 - 加密不自创算法，只用标准原语：**RSA-OAEP-2048** 封装一次性 AES-256-GCM 会话密钥，内容用 **AES-256-GCM** 加密；本地数据库里只存密文信封，连自己设备的明文都要用私钥现解。
+- **http 访问也能用**：浏览器只在安全上下文（`https://` 或 `localhost`）暴露 `crypto.subtle`。用 `http://公网IP` 打网页版时，会自动切换到**内置 JavaScript 加密引擎**（`web/crypto-fallback.js`：SHA-256 / HMAC / PBKDF2-HMAC-SHA256 / AES-256-GCM / RSA-OAEP-2048 的独立实现，零第三方库），在启动页如实告知。它产出的密钥与密文同原生 WebCrypto **完全互通**（同一套 SPKI/PKCS8 编码与 GCM/OAEP 格式），同一账号在 http、https、App 之间可直接互发，不需要迁移数据。
 
 ### 4. 克制的功能，只留真正需要的
 - 文字、图片、视频、**任意文件**端到端加密；超过 200MB 直接拒绝并提示。
@@ -291,9 +292,17 @@ node tests/smoke_gateway.mjs
 node tests/e2e_test.mjs
 SHOT=1 node tests/e2e_test.mjs     # 同时刷新 tests/preview-*.png 截图
 E2E_TIMEOUT_S=200 node tests/e2e_test.mjs   # 自定义看门狗超时（默认 240 秒）
+
+# 3) 内置 JS 加密引擎与原生 WebCrypto 的交叉验证（约 15 秒）
+#    强制关闭 crypto.subtle，验证 SHA-256 / PBKDF2 / AES-256-GCM / RSA-OAEP 与 Node 原生结果逐字节一致
+node tests/test_crypto_fallback.mjs
+
+# 4) 非安全上下文（http://公网IP）验收（约 10 秒，需线上网页版可达）
+#    用隔离的无头 Chrome 打开公网 http 地址，确认自动切换内置引擎并能成功生成身份进入应用
+node tests/test_insecure_origin.mjs        # 可用 CXK_HTTP_ORIGIN 指定被测地址
 ```
 
-当前基线：**网关冒烟 9/9 通过**；**端到端 65/65 通过**（单轮约 90 秒）。覆盖范围：
+当前基线：**网关冒烟 9/9 通过**；**端到端 65/65 通过**（单轮约 90 秒）；**内置加密引擎 15/15 通过**；**HTTP 非安全上下文 5/5 通过**。覆盖范围：
 身份生成与 10 位 ID、首次二次密码引导与强提醒、邀请码/扫码加好友与同意流程、文字/图片/视频/任意文件端到端加密收发与字节一致导出、本地数据库无明文、二次密码加解密与错误拒绝、一键销毁、跨网关互通（C→gw1→gw2→D）、离线排队与上线自动补发、一键取消未发送、删除本机、2 分钟内撤销与超时隐藏、多网关自动择优与离线展示、零网关提示、Top5 与一键设置、隐藏路径 `/cxhappy` 创始人后台统计与口令校验（公开页面无任何创始人入口）、给自己发消息（本机加密备忘）、黑名单拦截与移出、200MB 硬上限提示、超网关上限弹窗与原因说明、创世人修改上限同步到全部互联网关、主用网关故障自动切换、网关零落盘；**群聊**：创建 3 人群并邀请、群消息端到端加密且本地仅存密文、群详情安全策略文案、新成员加入触发密钥轮换（新成员仅持有加入后版本密钥）、新成员看不到加入前消息、轮换后新老成员均可收发、24 小时同步窗口（25 小时前不同步 / 23 小时内同步）、离线成员由在线成员协同补全（发送者已离线仍可恢复）、群内 2 分钟撤回并通知成员删除副本。
 
 ---
@@ -324,7 +333,7 @@ cxk/
 │   ├── go.mod
 │   └── build.bat / build.sh
 ├── web/                   网页在线版（PWA）
-│   ├── index.html app.css app.js crypto.js store.js net.js sw.js manifest.webmanifest icon.svg
+│   ├── index.html app.css app.js crypto.js crypto-fallback.js store.js net.js sw.js manifest.webmanifest icon.svg
 │   ├── theme/imperial-yellow.css     「真命天子帝王黄」主题
 │   ├── vendor/            qrcode.js（生成邀请码二维码）/ jsQR.js（扫码）
 │   └── server.mjs         静态服务（38601，仅分发程序文件）
@@ -333,6 +342,8 @@ cxk/
 ├── tests/                 验收测试与界面截图
 │   ├── smoke_gateway.mjs  网关冒烟
 │   ├── e2e_test.mjs       端到端验收
+│   ├── test_crypto_fallback.mjs   内置 JS 加密引擎与原生 WebCrypto 交叉验证
+│   ├── test_insecure_origin.mjs   HTTP 非安全上下文验收
 │   └── preview-*.png
 └── .gitignore
 ```

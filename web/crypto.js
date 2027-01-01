@@ -18,6 +18,11 @@ window.CXKCrypto = (() => {
   };
   const KDF_ITER = 250000;
 
+  // 原生 WebCrypto 只在安全上下文（https / localhost）可用；http://公网IP 访问时自动切换到内置 JS 引擎（与原生格式完全互通）
+  const HAS_NATIVE = typeof crypto !== 'undefined' && !!crypto.subtle;
+  const SUB = HAS_NATIVE ? crypto.subtle : (window.CXKCryptoFallback && window.CXKCryptoFallback.subtle);
+  if (!SUB) throw new Error('当前环境无法提供加密能力（缺少 WebCrypto）');
+
   function rand(n) {
     const b = new Uint8Array(n);
     crypto.getRandomValues(b);
@@ -69,9 +74,9 @@ window.CXKCrypto = (() => {
   }
 
   async function generateIdentity(fixedId) {
-    const kp = await crypto.subtle.generateKey(RSA, true, ['encrypt', 'decrypt']);
-    const pubRaw = await crypto.subtle.exportKey('spki', kp.publicKey);
-    const privRaw = new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey));
+    const kp = await SUB.generateKey(RSA, true, ['encrypt', 'decrypt']);
+    const pubRaw = await SUB.exportKey('spki', kp.publicKey);
+    const privRaw = new Uint8Array(await SUB.exportKey('pkcs8', kp.privateKey));
     return {
       id: fixedId || newId(),
       pubB64: b64(pubRaw),
@@ -82,22 +87,22 @@ window.CXKCrypto = (() => {
   }
 
   async function importPublicKey(pubB64) {
-    return crypto.subtle.importKey('spki', unb64(pubB64), RSA, false, ['encrypt']);
+    return SUB.importKey('spki', unb64(pubB64), RSA, false, ['encrypt']);
   }
 
   async function importPrivateKey(privRaw) {
-    return crypto.subtle.importKey('pkcs8', privRaw, RSA, false, ['decrypt']);
+    return SUB.importKey('pkcs8', privRaw, RSA, false, ['decrypt']);
   }
 
   /** 公钥指纹：用于线下核对对方身份，防中间人替换 */
   async function fingerprint(pubB64) {
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', unb64(pubB64)));
+    const hash = new Uint8Array(await SUB.digest('SHA-256', unb64(pubB64)));
     return Array.from(hash.slice(0, 8), x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
   }
 
   async function pbkdf2(password, salt, iter = KDF_ITER) {
-    const base = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey(
+    const base = await SUB.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveKey']);
+    return SUB.deriveKey(
       { name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' },
       base,
       { name: 'AES-GCM', length: 256 },
@@ -110,13 +115,13 @@ window.CXKCrypto = (() => {
   async function protectPrivateKey(privRaw, password) {
     const salt = rand(16), iv = rand(12);
     const key = await pbkdf2(password, salt);
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, privRaw);
+    const ct = await SUB.encrypt({ name: 'AES-GCM', iv }, key, privRaw);
     return { v: 1, kdf: 'PBKDF2-SHA256', iter: KDF_ITER, salt: b64(salt), iv: b64(iv), ct: b64(ct) };
   }
 
   async function decryptPrivateKeyRaw(blob, password) {
     const key = await pbkdf2(password, unb64(blob.salt), blob.iter || KDF_ITER);
-    return new Uint8Array(await crypto.subtle.decrypt(
+    return new Uint8Array(await SUB.decrypt(
       { name: 'AES-GCM', iv: unb64(blob.iv) }, key, unb64(blob.ct)
     ));
   }
@@ -129,12 +134,12 @@ window.CXKCrypto = (() => {
 
   /** 用接收方公钥加密任意二进制内容 */
   async function seal(plainBytes, recipientPubB64) {
-    const aesKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+    const aesKey = await SUB.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
     const iv = rand(12);
-    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, plainBytes);
-    const rawAes = new Uint8Array(await crypto.subtle.exportKey('raw', aesKey));
+    const ct = await SUB.encrypt({ name: 'AES-GCM', iv }, aesKey, plainBytes);
+    const rawAes = new Uint8Array(await SUB.exportKey('raw', aesKey));
     const pubKey = await importPublicKey(recipientPubB64);
-    const wk = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, pubKey, rawAes);
+    const wk = await SUB.encrypt({ name: 'RSA-OAEP' }, pubKey, rawAes);
     // 擦除内存中的会话密钥字节
     rawAes.fill(0);
     return { v: 1, alg: 'RSA-OAEP/SHA256+AES-256-GCM', iv: b64(iv), wk: b64(wk), ct: b64(ct) };
@@ -146,12 +151,12 @@ window.CXKCrypto = (() => {
 
   /** 用本地私钥解开密文信封 */
   async function open(envelope, privateKey) {
-    const rawAes = new Uint8Array(await crypto.subtle.decrypt(
+    const rawAes = new Uint8Array(await SUB.decrypt(
       { name: 'RSA-OAEP' }, privateKey, unb64(envelope.wk)
     ));
     try {
-      const aesKey = await crypto.subtle.importKey('raw', rawAes, 'AES-GCM', false, ['decrypt']);
-      return new Uint8Array(await crypto.subtle.decrypt(
+      const aesKey = await SUB.importKey('raw', rawAes, 'AES-GCM', false, ['decrypt']);
+      return new Uint8Array(await SUB.decrypt(
         { name: 'AES-GCM', iv: unb64(envelope.iv) }, aesKey, unb64(envelope.ct)
       ));
     } finally {
@@ -171,7 +176,7 @@ window.CXKCrypto = (() => {
   }
 
   async function importGroupKey(raw) {
-    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    return SUB.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
 
   function generateGroupKey() {
@@ -183,7 +188,7 @@ window.CXKCrypto = (() => {
     const iv = rand(12);
     const alg = { name: 'AES-GCM', iv };
     if (aad) alg.additionalData = utf8(aad);
-    const ct = await crypto.subtle.encrypt(alg, key, plainBytes);
+    const ct = await SUB.encrypt(alg, key, plainBytes);
     return { v: 1, alg: 'AES-256-GCM', iv: b64(iv), ct: b64(ct) };
   }
 
@@ -195,7 +200,7 @@ window.CXKCrypto = (() => {
     const key = await importGroupKey(rawKey);
     const alg = { name: 'AES-GCM', iv: unb64(envelope.iv) };
     if (aad) alg.additionalData = utf8(aad);
-    return new Uint8Array(await crypto.subtle.decrypt(alg, key, unb64(envelope.ct)));
+    return new Uint8Array(await SUB.decrypt(alg, key, unb64(envelope.ct)));
   }
 
   async function openJSONWithKey(envelope, rawKey, aad) {
@@ -203,6 +208,7 @@ window.CXKCrypto = (() => {
   }
 
   return {
+    subtle: SUB, engine: HAS_NATIVE ? 'webcrypto' : 'js-fallback',
     rand, b64, unb64, utf8, fromUtf8, uuid,
     newId, validId, generateIdentity,
     importPublicKey, importPrivateKey, fingerprint,

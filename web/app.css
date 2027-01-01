@@ -423,3 +423,6 @@
   .workspace.chat-open .side { display: none; }
   .workspace.chat-open .main { display: flex; }
 }
+
+/* 非安全上下文（HTTP）下自动启用内置 JS 加密引擎的说明 */
+.setup-engine-note { color: var(--cxk-yellow, #FFD000); opacity: .85; margin-top: 8px; }
