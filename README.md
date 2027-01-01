@@ -5,7 +5,7 @@
 > 创想happy 出品 · 免费使用 · 无内购 · 开源共建 · 共建共享 · 去中心化。
 > **端到端加密安全传输 · 共建共享 · 不依赖任何中心化设施设备。**
 
-线上默认地址：**网页版 <http://183.129.231.254:38601/>**　·　**转发网关 `ws://183.129.231.254:38602`、`ws://183.129.231.254:38603`**
+线上默认地址：**网页版 <http://183.129.231.254:38601/>**　·　**转发网关 `ws://183.129.231.254:38602`**（默认单网关，客户端自动连接；自建部署可按需扩展多网关互联）
 
 | 首页 | 密聊 | 我的 | 创世者后台 |
 | --- | --- | --- | --- |
@@ -45,15 +45,15 @@ RSA-OAEP-2048 包裹一次性 AES-256-GCM 会话密钥，本地只存密文信�
    手机  ─────►  │  app/   App 版（Capacitor）│  复用 web 源码，打包 Android APK
                 └──────────────────────────┘
                         │  ws:// 密文信封
-                ┌──────────────────────────┐        PEERS 互联（跨网关互通）
-                │  gateway/  Go 转发网关     │◄──────────────────────────┐
-                │  38602 (gw1) / 38603 (gw2) │  纯内存路由 / 零存储 / 零依赖  │
+                ┌──────────────────────────┐
+                │  gateway/  Go 转发网关     │   纯内存路由 / 零存储 / 零依赖
+                │  38602 (gw1)              │   自建多网关可用 PEERS 互联
                 └──────────────────────────┘
 ```
 
 | 模块 | 目录 | 技术 | 默认端口 | 职责 |
 | --- | --- | --- | --- | --- |
-| 转发网关 | `gateway/` | Go 1.22+（仅标准库） | 38602、38603 | 纯内存密文转发、网关互联、统计聚合、启动者上限配置 |
+| 转发网关 | `gateway/` | Go 1.22+（仅标准库） | 38602 | 纯内存密文转发、可选网关互联（PEERS）、统计聚合、启动者上限配置 |
 | 网页版 | `web/` | 原生 JS + WebCrypto + IndexedDB（零构建、零依赖） | 38601 | 端到端加密密聊的全部交互（在线使用） |
 | App 版 | `app/` | Capacitor 6（Android） | — | 把 `web/` 原样打包成 APK |
 | 验收 | `tests/` | Node 22 + 无头 Chrome CDP | — | 网关冒烟 + 端到端全链路验收 |
@@ -70,7 +70,7 @@ RSA-OAEP-2048 包裹一次性 AES-256-GCM 会话密钥，本地只存密文信�
 start.bat
 ```
 
-自动编译 Go 网关（若没有 `gateway\cxhappy-gateway.exe`）→ 启动网关 `38602`/`38603` 与网页 `38601` → 打开 `http://127.0.0.1:38601/?gw=ws://127.0.0.1:38602&gw=ws://127.0.0.1:38603`。
+自动编译 Go 网关（若没有 `gateway\cxhappy-gateway.exe`）→ 启动单网关 `38602` 与网页 `38601` → 打开 `http://127.0.0.1:38601/`（网页版默认网关 = 与页面同主机 + `38602`）。
 
 ### 2. 本地一键启动（Linux / macOS）
 
@@ -86,15 +86,14 @@ HOST=127.0.0.1 ./start.sh       # 仅本机
 cd gateway
 go build -o cxhappy-gateway .            # Windows 产物为 cxhappy-gateway.exe
 
-# 网关 gw1（38602）与 gw2（38603）互相为 PEERS
-PORT=38602 NAME=gw1 PEERS=ws://127.0.0.1:38603 PUBLIC_URL=ws://183.129.231.254:38602 ./cxhappy-gateway
-PORT=38603 NAME=gw2 PEERS=ws://127.0.0.1:38602 PUBLIC_URL=ws://183.129.231.254:38603 ./cxhappy-gateway
+# 单网关（38602）；自建多网关互联时再加 PEERS
+PORT=38602 NAME=gw1 PUBLIC_URL=ws://183.129.231.254:38602 ./cxhappy-gateway
 
 # 网页版（38601）
 cd ../web && PORT=38601 HOST=0.0.0.0 node server.mjs
 ```
 
-打开 <http://127.0.0.1:38601/>：网页版默认网关 = 与页面同主机 + `38602/38603`（可用 `?gw=ws://...` 多次追加覆盖）。
+打开 <http://127.0.0.1:38601/>：网页版默认网关 = 与页面同主机 + `38602`（可用 `?gw=ws://...` 多次追加覆盖，自建多网关时使用）。
 
 创世者后台不在公开界面放任何入口，请直接访问隐藏地址 <http://127.0.0.1:38601/cxhappy>（线上为 <http://183.129.231.254:38601/cxhappy>），输入创世口令后进入统计与启动者网关配置。
 
@@ -104,7 +103,7 @@ cd ../web && PORT=38601 HOST=0.0.0.0 node server.mjs
 
 ## 四、部署到公网服务器（183.129.231.254）
 
-1. **防火墙/安全组**放行 TCP `38601`（网页）、`38602`、`38603`（网关）。
+1. **防火墙/安全组**放行 TCP `38601`（网页）、`38602`（网关）。
 2. 在服务器上编译并启动：
 
 ```bash
@@ -115,14 +114,14 @@ scp -r cxk root@183.129.231.254:/opt/cxk
 # 服务器上
 ssh root@183.129.231.254
 cd /opt/cxk
-./start.sh          # 默认 HOST=0.0.0.0, PUBLIC_HOST=183.129.231.254，起 38601/38602/38603
+./start.sh          # 默认 HOST=0.0.0.0, PUBLIC_HOST=183.129.231.254，起 38601（网页）+ 38602（网关）
 ```
 
 3. 建议用 systemd 托管（`/etc/systemd/system/cxk.service`）：
 
 ```ini
 [Unit]
-Description=CXK Secret Chat (web 38601 + gateways 38602/38603)
+Description=CXK Secret Chat (web 38601 + gateway 38602)
 After=network.target
 
 [Service]
@@ -268,7 +267,7 @@ build-apk.bat
 
 流程：`npm install` → `node build_web.mjs`（把 `../web` 复制为 `app/www`）→ `npx cap add android` / `cap sync android` → `gradlew assembleDebug`。
 需要本机具备 **JDK 17+、Android SDK（Android Studio）**；产物在 `app/android/app/build/outputs/apk/debug/app-debug.apk`。
-App 内默认网关为 `ws://183.129.231.254:38602`、`ws://183.129.231.254:38603`（在「我的 → 网关」可改，或直接扫码导入带网关的邀请码）。
+App 内默认网关为 `ws://183.129.231.254:38602`（在「我的 → 网关」可改，或直接扫码导入带网关的邀请码）。
 
 ---
 
@@ -304,11 +303,16 @@ cxk/
 
 ## 十一、版本与升级记录 · 构件库
 
-- **版本号与升级记录是网关的一部分**：运行中的网关通过 `GET /version` 对外提供 `{app, version, releasedAt, changelog}`（`/health`、`/stats`、`/config` 也都带 `version` 字段）；仓库根目录的 `CHANGELOG.md` 与网关内置记录保持一致，客户端右上角「助」帮助弹层会自动拉取并展示当前版本与升级记录。
-- **构件库在 GitHub Release，不在源码目录**：源码归源码，编译好的产物挂在 Release 上（Assets 独立存储、独立直链，与仓库代码分离），用户完全不需要碰源码。地址：<https://github.com/yunchuan537/cxhappy-secret-chat/releases> ——
-  - 网关：`cxhappy-gateway-windows-amd64.exe`、`cxhappy-gateway-linux-amd64`、`cxhappy-gateway-linux-arm64`、`cxhappy-gateway-macos-amd64`、`cxhappy-gateway-macos-arm64`；
-  - 网页/App：`cxhappy-web-v1.0.0.zip`（PWA 静态文件，任何静态服务器解压即用）；
-  - 用法见 Release 说明（网关启动参数、macOS Gatekeeper 放行、网页版 `node server.mjs` 本地运行等）。
+- **版本号与升级记录是网关的一部分**：运行中的网关通过 `GET /version` 对外提供 `{app, version, releasedAt, changelog}`（`/health`、`/stats`、`/config` 也都带 `version` 字段）；仓库根目录的 `CHANGELOG.md` 与网关内置记录保持一致，客户端右上角「助」帮助弹层会自动拉取并展示当前版本与升级记录。网关可执行文件本身也内置版本号：`cxhappy-gateway --version` 查询、启动日志打印版本、Windows 文件属性可见 ProductVersion/FileVersion（单一来源 `gateway/version.go`）。
+- **构件库在 GitHub Release，不在源码目录**：源码归源码，编译好的产物挂在 Release 上（Assets 独立存储、独立直链，与仓库代码分离），用户完全不需要碰源码。入口页：<https://github.com/yunchuan537/cxhappy-secret-chat/releases> ——
+  - **直接下载（v1.1.0 · 2027-01-01）**：
+    - Windows 网关（exe，双击即用）：<https://github.com/yunchuan537/cxhappy-secret-chat/releases/download/v1.1.0/cxhappy-gateway-v1.1.0-windows-amd64.exe>
+    - Linux 网关 amd64：<https://github.com/yunchuan537/cxhappy-secret-chat/releases/download/v1.1.0/cxhappy-gateway-v1.1.0-linux-amd64>
+    - Linux 网关 arm64：<https://github.com/yunchuan537/cxhappy-secret-chat/releases/download/v1.1.0/cxhappy-gateway-v1.1.0-linux-arm64>
+    - macOS 网关 Intel：<https://github.com/yunchuan537/cxhappy-secret-chat/releases/download/v1.1.0/cxhappy-gateway-v1.1.0-macos-amd64>
+    - macOS 网关 Apple Silicon：<https://github.com/yunchuan537/cxhappy-secret-chat/releases/download/v1.1.0/cxhappy-gateway-v1.1.0-macos-arm64>
+    - 网页/App 静态包（PWA，任何静态服务器解压即用）：<https://github.com/yunchuan537/cxhappy-secret-chat/releases/download/v1.1.0/cxhappy-web-v1.1.0.zip>
+  - 用法：网关 `PORT=38602 NAME=gw1 ./cxhappy-gateway-*` 启动（`--version` 查版本）；网页包解压后 `node server.mjs`；macOS 首次运行需右键 → 打开（Gatekeeper 放行）。
 - 重新出构件：网关在 `gateway/` 下 `GOOS=xxx GOARCH=yyy go build -ldflags "-s -w" -o ../dist/...`，然后把 `dist/` 内容上传为新 Release 的 Assets；App 见「九、App 版打包」。
 
 ## 十二、开源与共建

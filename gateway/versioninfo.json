@@ -1,0 +1,31 @@
+{
+  "FixedFileInfo": {
+    "FileVersion": { "Major": 1, "Minor": 1, "Patch": 0, "Build": 0 },
+    "ProductVersion": { "Major": 1, "Minor": 1, "Patch": 0, "Build": 0 },
+    "FileFlagsMask": "3f",
+    "FileFlags": "00",
+    "FileOS": "040004",
+    "FileType": "01",
+    "FileSubType": "00"
+  },
+  "StringFileInfo": {
+    "Comments": "仅内存转发，不存储任何数据；网关零依赖，人人可部署互联",
+    "CompanyName": "创想happy",
+    "FileDescription": "创想.密聊 转发网关 (cxhappy-gateway)",
+    "FileVersion": "1.1.0.0",
+    "InternalName": "cxhappy-gateway",
+    "LegalCopyright": "创想happy · 开源共建共享",
+    "OriginalFilename": "cxhappy-gateway.exe",
+    "ProductName": "创想.密聊 · 创想happy 第 001 款",
+    "ProductVersion": "1.1.0"
+  },
+  "VarFileInfo": {
+    "Translation": { "LangID": "0804", "CharsetID": "04B0" }
+  },
+  "IconPath": "",
+  "Manifest": {
+    "executionLevel": "asInvoker",
+    "uiAccess": "false",
+    "autoDpiAwareness": true
+  }
+}

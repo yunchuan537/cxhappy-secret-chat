@@ -161,11 +161,20 @@
         </div>
         <div id="msg-list" class="msg-list"></div>
         <div class="composer">
+          <div id="sticker-panel" class="sticker-panel hidden">
+            <div id="sticker-emoji-grid" class="sticker-grid"></div>
+            <div id="sticker-custom-grid" class="sticker-grid"></div>
+            <div class="sticker-actions">
+              <label class="tool-btn" title="添加自定义图片表情包（≤2MB，只存本机）">＋ 添加表情<input id="file-sticker" type="file" accept="image/*" hidden></label>
+              <span class="sticker-tip">表情只存本机 · 端到端加密发送 · 右键删除本机表情</span>
+            </div>
+          </div>
           <div class="composer-tools">
-            <label class="tool-btn" title="发送加密图片（最大 200 MB）">图片<input id="file-image" type="file" accept="image/*" hidden></label>
-            <label class="tool-btn" title="发送加密视频（最大 200 MB）">视频<input id="file-video" type="file" accept="video/*" hidden></label>
-            <label class="tool-btn" title="发送加密文件（最大 200 MB）">文件<input id="file-any" type="file" hidden></label>
-            <span id="compose-hint" class="compose-hint" title="文件/图片/视频最大 200 MB，具体以网关上限为准；2 分钟内可撤销，删除仅本机">🔒 ≤200MB · 2分钟内可撤销</span>
+            <button id="btn-sticker" class="tool-btn" type="button" title="发送表情包（内置表情 + 本机自定义表情）">表情</button>
+            <label class="tool-btn" title="发送加密图片">图片<input id="file-image" type="file" accept="image/*" hidden></label>
+            <label class="tool-btn" title="发送加密视频">视频<input id="file-video" type="file" accept="video/*" hidden></label>
+            <label class="tool-btn" title="发送加密文件">文件<input id="file-any" type="file" hidden></label>
+            <span id="compose-hint" class="compose-hint" title="具体上限以当前网关配置为准；2 分钟内可撤销，删除仅本机">🔒 2分钟内可撤销</span>
           </div>
           <div class="composer-row">
             <textarea id="msg-input" class="cxk-textarea" rows="1" placeholder="输入加密消息，Enter 发送…"></textarea>

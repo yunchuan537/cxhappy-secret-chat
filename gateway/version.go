@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.0.0"
+	appVersion  = "v1.1.0"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,17 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.1.0",
+		Date:    "2027-01-01",
+		Note:    "表情包发送 · 网关上限动态展示",
+		Items: []string{
+			"新增表情包发送：内置表情 + 自定义图片表情（≤2MB，只存本机），与普通消息一样端到端加密、可撤销、支持离线补发",
+			"发送上限按真实情况展示：不再写死 ≤200MB，输入区实时显示当前网关配置的单文件上限（取自网关参数）",
+			"可执行文件内置版本号：--version 参数、启动日志与 Windows 文件属性均显示版本（version.go 单一来源）",
+			"部署形态统一为默认单网关（38602）：start 脚本、文档与构件库直链同步更新；自建多网关互联（PEERS）保留为可选能力",
+		},
+	},
 	{
 		Version: "v1.0.0",
 		Date:    "2027-01-01",

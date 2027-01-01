@@ -1,29 +1,28 @@
 @echo off
-rem åˆ›æƒ³.å¯†èŠ ä¸€é”®æœ¬åœ°å¯åŠ¨ï¼ˆWindowsï¼‰ï¼šGo ç½‘å…³ 38602/38603 + ç½‘é¡µç‰ˆ 38601ï¼Œä»…æœ¬æœºå¯è®¿é—®
-chcp 65001 >nul
+rem ´´Ïë.ÃÜÁÄ Ò»¼ü±¾µØÆô¶¯£¨Windows£©£ºµ¥Íø¹Ø 38602 + ÍøÒ³°æ 38601£¬½ö±¾»ú¿É·ÃÎÊ
+rem ×¢Òâ£º±¾ÎÄ¼þÎª GBK + CRLF ±àÂë£¨cmd Åú´¦ÀíÒªÇó£©£¬ÇëÎðÓÃ UTF-8 ¹¤¾ßÖ±½Ó¸ÄÐ´
 set ROOT=%~dp0
 cd /d "%ROOT%"
 
 if not exist "gateway\cxhappy-gateway.exe" (
-  echo [1/3] ç¼–è¯‘ Go ç½‘å…³ ...
+  echo [1/3] ±àÒë Go Íø¹Ø ...
   pushd gateway
   call go build -o cxhappy-gateway.exe .
   popd
 )
 if not exist "gateway\cxhappy-gateway.exe" (
-  echo æœªæ‰¾åˆ° Go å·¥å…·é“¾ï¼šè¯·å…ˆå®‰è£… Go 1.22+ å¹¶åŠ å…¥ PATHï¼Œå†é‡æ–°è¿è¡Œæœ¬è„šæœ¬ã€‚
+  echo Î´ÕÒµ½ Go ¹¤¾ßÁ´£ºÇëÏÈ°²×° Go 1.22+ ²¢¼ÓÈë PATH£¬ÔÙÖØÐÂÔËÐÐ±¾½Å±¾¡£
   pause
   exit /b 1
 )
 
-echo [2/3] å¯åŠ¨è½¬å‘ç½‘å…³ 38602 / 38603 ...
-start "CXK-GW1" /D "%ROOT%gateway" cmd /k "set PORT=38602& set HOST=127.0.0.1& set NAME=gw1& set PEERS=ws://127.0.0.1:38603& cxhappy-gateway.exe"
-start "CXK-GW2" /D "%ROOT%gateway" cmd /k "set PORT=38603& set HOST=127.0.0.1& set NAME=gw2& set PEERS=ws://127.0.0.1:38602& cxhappy-gateway.exe"
+echo [2/3] Æô¶¯×ª·¢Íø¹Ø 38602 ...
+start "CXK-GW1" /D "%ROOT%gateway" cmd /k "set PORT=38602& set HOST=127.0.0.1& set NAME=gw1& cxhappy-gateway.exe"
 
-echo [3/3] å¯åŠ¨ç½‘é¡µç‰ˆ 38601 ...
+echo [3/3] Æô¶¯ÍøÒ³°æ 38601 ...
 start "CXK-WEB" /D "%ROOT%web" cmd /k "set PORT=38601& set HOST=127.0.0.1& node server.mjs"
 
 timeout /t 2 /nobreak >nul
-start "" "http://127.0.0.1:38601/?gw=ws://127.0.0.1:38602&gw=ws://127.0.0.1:38603"
-echo å·²å¯åŠ¨ï¼šç½‘é¡µ http://127.0.0.1:38601/  Â· ç½‘å…³ ws://127.0.0.1:38602 / 38603
-echo ç½‘å…³ä¸ºçº¯å†…å­˜è½¬å‘ï¼Œä¸å­˜å‚¨ä»»ä½•ç”¨æˆ·æ•°æ®ï¼›å…³é—­çª—å£å³é€€å‡ºã€‚
+start "" "http://127.0.0.1:38601/"
+echo ÒÑÆô¶¯£ºÍøÒ³ http://127.0.0.1:38601/  ¡¤ Íø¹Ø ws://127.0.0.1:38602
+echo Íø¹ØÎª´¿ÄÚ´æ×ª·¢£¬²»´æ´¢ÈÎºÎÓÃ»§Êý¾Ý£»¹Ø±Õ´°¿Ú¼´ÍË³ö¡£

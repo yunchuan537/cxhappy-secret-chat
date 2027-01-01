@@ -6,8 +6,8 @@
 //
 // 启动示例：
 //
-//	PORT=38602 NAME=gw1 PEERS=ws://127.0.0.1:38603 ./cxhappy-gateway
-//	PORT=38603 NAME=gw2 PEERS=ws://127.0.0.1:38602 ./cxhappy-gateway
+//	PORT=38602 NAME=gw1 PUBLIC_URL=ws://183.129.231.254:38602 ./cxhappy-gateway
+//	（自建多网关互联：PORT=38603 NAME=gw2 PEERS=ws://127.0.0.1:38602 ./cxhappy-gateway）
 //
 // 环境变量：
 //
@@ -118,6 +118,16 @@ func writeJSON(w http.ResponseWriter, code int, obj any) {
 
 func main() {
 	log.SetFlags(0)
+
+	// --version / -v：打印版本信息后退出（版本与升级记录由 version.go 单一来源维护）
+	if len(os.Args) > 1 {
+		arg := strings.ToLower(strings.TrimSpace(os.Args[1]))
+		if arg == "-version" || arg == "--version" || arg == "-v" || arg == "/version" {
+			v := versionInfo()
+			fmt.Printf("%s\n版本：%s（%s 发布）\n仅内存转发 · 不存储任何数据 · 创想happy 出品\n", v["app"], v["version"], v["releasedAt"])
+			return
+		}
+	}
 
 	port := 38602
 	if p, err := strconv.Atoi(envOr("PORT", "38602")); err == nil && p > 1 && p < 65536 {
@@ -251,7 +261,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	log.Printf("[%s] 转发网关启动 ws://%s:%d  (仅内存路由 / 零持久化)", name, host, port)
+	log.Printf("[%s] 转发网关启动 ws://%s:%d  (版本 %s / 仅内存路由 / 零持久化)", name, host, port, appVersion)
 	if len(peerURLs) > 0 {
 		log.Printf("[%s] 互联对端：%s", name, strings.Join(peerURLs, ", "))
 	}

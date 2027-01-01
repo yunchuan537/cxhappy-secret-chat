@@ -110,6 +110,7 @@
     goutbox: [],        // 群聊待发队列：邀请/密钥轮换/群消息/撤回（密文，网关零存储，上线自动补发）
     groupSyncAt: new Map(), // gid -> 上次发起协同同步时间
     groupOrigin: new Map(), // gid -> 上次同步来源时间（仅用于展示）
+    stickers: [],       // 本机自定义表情包（IndexedDB kv 'stickers'，只存本机，不经过网关上传）
     netWasOnline: false,
     gwLimit: { maxFileMB: 20, maxClientMB: 200, limitReason: DEFAULT_LIMIT_REASON },
     adminStats: null,
@@ -203,7 +204,7 @@
     const custom = [...new Set(new URLSearchParams(location.search).getAll('gw').filter(Boolean))];
     if (custom.length) return custom;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    // 网页在线版：与页面同主机（http://183.129.231.254:38601 → ws://183.129.231.254:38602/38603；本地 127.0.0.1 同理）
+    // 网页在线版：与页面同主机（http://183.129.231.254:38601 → ws://183.129.231.254:38602；本地 127.0.0.1 同理）
     // App 容器（file:// 或 localhost）没有同源主机：使用公网默认网关主机
     const h = location.hostname;
     const sameHost = (location.protocol === 'http:' || location.protocol === 'https:') && h;
@@ -266,6 +267,8 @@
     const ident = await DB.getKV('identity');
     const st = await DB.getKV('settings');
     S.settings = (st && Array.isArray(st.gateways)) ? st : { gateways: defaultGateways() };
+    const stickers = await DB.getKV('stickers');
+    S.stickers = Array.isArray(stickers) ? stickers : [];
     S.founderGuest = false;
 
     if (FOUNDER_ROUTE) {
@@ -1625,8 +1628,8 @@
   }
   function buildPlainFile(plain, rec) {
     const stamp = fileStamp(rec.ts);
-    const fallbackMime = plain.kind === 'image' ? 'image/png' : plain.kind === 'video' ? 'video/mp4' : 'application/octet-stream';
-    const fallbackExt = plain.kind === 'image' ? 'png' : plain.kind === 'video' ? 'mp4' : 'bin';
+    const fallbackMime = (plain.kind === 'image' || plain.kind === 'sticker') ? 'image/png' : plain.kind === 'video' ? 'video/mp4' : 'application/octet-stream';
+    const fallbackExt = plain.kind === 'sticker' ? 'png' : plain.kind === 'image' ? 'png' : plain.kind === 'video' ? 'mp4' : 'bin';
     const mime = plain.mime || fallbackMime;
     const ext = (safeName(plain.name || '').match(/\.([a-zA-Z0-9]{1,8})$/) || [])[1] || fallbackExt;
     const bytes = C.unb64(plain.data || '');
@@ -1636,10 +1639,13 @@
       mime
     };
   }
+  function isTextLikePlain(plain) {
+    return plain.kind === 'text' || (plain.kind === 'sticker' && plain.emoji);
+  }
   async function copyPlain(plain, rec) {
     try {
-      if (plain.kind === 'text') {
-        await copyText(plain.text);
+      if (isTextLikePlain(plain)) {
+        await copyText(plain.emoji || plain.text);
       } else {
         if (!navigator.clipboard || typeof ClipboardItem === 'undefined') throw new Error('unsupported');
         const f = buildPlainFile(plain, rec);
@@ -1647,11 +1653,11 @@
       }
       toast('已复制明文到剪贴板，请自行保证数据安全');
     } catch (_) {
-      toast(plain.kind === 'text' ? '复制失败，请手动选择文本' : '当前浏览器不支持复制此媒体，请改用「保存本地」');
+      toast(isTextLikePlain(plain) ? '复制失败，请手动选择文本' : '当前浏览器不支持复制此媒体，请改用「保存本地」');
     }
   }
   function askSavePlain(plain, rec) {
-    if (plain.kind === 'text') return; // 文本仅支持复制，不导出文件
+    if (isTextLikePlain(plain)) return; // 文本/表情字符仅支持复制，不导出文件
     const f = buildPlainFile(plain, rec);
     S.export = f;
     $('save-file-name').textContent = f.filename;
@@ -1719,6 +1725,19 @@
         }
         bubble.append(media);
         bubble.append(el('span', 'contact-id', '🔒 ' + (plain.name || (plain.kind === 'image' ? '图片' : '视频'))));
+      } else if (plain.kind === 'sticker') {
+        if (plain.emoji) {
+          bubble.classList.add('sticker-bubble');
+          bubble.append(el('span', 'msg-sticker-emoji', plain.emoji));
+        } else {
+          const media = el('div', 'msg-media sticker-media');
+          const img = el('img');
+          img.src = `data:${plain.mime || 'image/png'};base64,${plain.data}`;
+          img.alt = plain.name || '表情包';
+          media.append(img);
+          bubble.append(media);
+          bubble.append(el('span', 'contact-id', '🔒 ' + (plain.name || '表情包')));
+        }
       } else if (plain.kind === 'file') {
         const card = el('div', 'file-card');
         card.append(el('span', 'file-icon', '📄'));
@@ -1753,15 +1772,16 @@
 
       const acts = el('div', 'msg-actions');
       if (plain) {
+        const textLike = isTextLikePlain(plain);
         if (plain.kind !== 'file') {
-          const cp = el('button', 'msg-act export', plain.kind === 'text' ? '复制' : '复制媒体');
+          const cp = el('button', 'msg-act export', textLike ? '复制' : '复制媒体');
           cp.title = '复制解密后的明文到剪贴板，请自行保证数据安全';
           cp.onclick = () => copyPlain(plain, rec);
           acts.append(cp);
         }
-        if (plain.kind !== 'text') {
+        if (!textLike) {
           const sv = el('button', 'msg-act export', '保存本地');
-          sv.title = '将解密后的文件/图片/视频保存到本机，请自行保证数据安全';
+          sv.title = '将解密后的文件/图片/视频/表情包保存到本机，请自行保证数据安全';
           sv.onclick = () => askSavePlain(plain, rec);
           acts.append(sv);
         }
@@ -1968,7 +1988,7 @@
     if (!file) return;
     const label = kind === 'image' ? '图片' : kind === 'video' ? '视频' : '文件';
     if (file.size > MAX_ATTACHMENT) {
-      toast(`${label}超过 200 MB 上限（当前 ${sizeLabel(file.size)}），无法发送`);
+      toast(`${label}超过 ${Math.round(MAX_ATTACHMENT / (1024 * 1024))} MB 上限（当前 ${sizeLabel(file.size)}），无法发送`);
       return;
     }
     const gwMax = Math.min(200, Math.max(1, Number(S.gwLimit.maxFileMB) || 20));
@@ -1984,6 +2004,72 @@
       const data = await blobToBase64(file);
       await sendPayload({ kind, name: file.name || (label + '.bin'), mime: file.type || 'application/octet-stream', size: file.size, data });
     } catch (e) { toast('文件读取失败：' + e.message); }
+  }
+
+  // ---------- 表情包（只存本机；发送与普通消息一样端到端加密，网关零存储） ----------
+  const STICKER_EMOJIS = ['😀','😂','🤣','😊','😍','😎','🤔','😅','😭','🥺','😡','😴','👍','👎','👏','🙏','💪','🎉','🔥','❤️','💔','🌹','🍺','🌙','☀️','🐶','🐱','🐷','🚀','🤝','💊','👋'];
+  const STICKER_MAX_BYTES = 2 * 1024 * 1024; // 自定义表情图片上限 2MB（表情应轻量；发送时仍受网关上限约束）
+
+  function toggleStickerPanel(open) {
+    const p = $('sticker-panel');
+    if (!p) return;
+    p.classList.toggle('hidden', !open);
+    if (open) renderStickers();
+  }
+
+  function renderStickers() {
+    const eg = $('sticker-emoji-grid');
+    if (!eg) return;
+    eg.innerHTML = '';
+    for (const emo of STICKER_EMOJIS) {
+      const b = el('button', 'sticker-item');
+      b.type = 'button';
+      b.textContent = emo;
+      b.title = '发送 ' + emo;
+      b.onclick = async () => {
+        toggleStickerPanel(false);
+        await sendPayload({ kind: 'sticker', emoji: emo });
+      };
+      eg.append(b);
+    }
+    const cg = $('sticker-custom-grid');
+    cg.innerHTML = '';
+    cg.classList.toggle('hidden', !S.stickers.length);
+    for (const s of S.stickers) {
+      const b = el('button', 'sticker-item sticker-img-item');
+      b.type = 'button';
+      const img = el('img');
+      img.src = `data:${s.mime || 'image/png'};base64,${s.data}`;
+      img.alt = s.name || '表情包';
+      b.append(img);
+      b.title = '发送此表情包 · 右键删除本机表情';
+      b.onclick = async () => {
+        toggleStickerPanel(false);
+        await sendStickerImage(s);
+      };
+      b.oncontextmenu = async e => {
+        e.preventDefault();
+        if (!confirm('从本机删除这个自定义表情？（不影响已发送的消息）')) return;
+        S.stickers = S.stickers.filter(x => x !== s);
+        await DB.setKV('stickers', S.stickers);
+        renderStickers();
+      };
+      cg.append(b);
+    }
+  }
+
+  async function sendStickerImage(s) {
+    if (!S.activePeer) { toast('请先选择会话'); return; }
+    const gwMax = Math.min(200, Math.max(1, Number(S.gwLimit.maxFileMB) || 20));
+    if ((s.size || 0) > gwMax * 1024 * 1024) {
+      $('limit-file-name').textContent = s.name || '表情包';
+      $('limit-file-size').textContent = sizeLabel(s.size || 0);
+      $('limit-max-mb').textContent = gwMax + ' MB';
+      $('limit-reason').textContent = S.gwLimit.limitReason || DEFAULT_LIMIT_REASON;
+      modal('modal-limit-warn', true);
+      return;
+    }
+    await sendPayload({ kind: 'sticker', name: s.name || '表情包.png', mime: s.mime || 'image/png', size: s.size || 0, data: s.data });
   }
 
   // ---------- 界面导航 ----------
@@ -2026,8 +2112,17 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.0.0';
+  const WEB_VERSION = 'v1.1.0';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.1.0', date: '2027-01-01', note: '表情包发送 · 网关上限动态展示',
+      items: [
+        '新增表情包发送：内置表情 + 自定义图片表情（≤2MB，只存本机），与普通消息一样端到端加密、可撤销、支持离线补发',
+        '发送上限按真实情况展示：不再写死 ≤200MB，输入区实时显示当前网关配置的单文件上限（取自网关参数）',
+        '可执行文件内置版本号：--version 参数、启动日志与 Windows 文件属性均显示版本（version.go 单一来源）',
+        '部署形态统一为默认单网关（38602）：start 脚本、文档与构件库直链同步更新；自建多网关互联（PEERS）保留为可选能力'
+      ]
+    },
     { version: 'v1.0.0', date: '2027-01-01', note: '首个公开版本', items: [] }
   ];
   function renderChangelog(entries) {
@@ -2149,6 +2244,17 @@
     if (info) info.textContent = text;
     const admin = $('admin-gw-config');
     if (admin) admin.textContent = text;
+    // 输入区提示按网关真实参数展示（不写死 ≤200MB；maxFileMB 来自网关 WELCOME / /stats）
+    const hint = $('compose-hint');
+    if (hint) {
+      hint.textContent = `🔒 网关上限 ≤${g.maxFileMB}MB · 2分钟内可撤销`;
+      hint.title = `文件/图片/视频/表情包上限以当前网关配置为准（当前 ${g.maxFileMB} MB）；2 分钟内可撤销，删除仅本机`;
+    }
+    const toolNames = { 'file-image': '图片', 'file-video': '视频', 'file-any': '文件' };
+    for (const [iid, name] of Object.entries(toolNames)) {
+      const lab = $(iid) && $(iid).closest('.tool-btn');
+      if (lab) lab.title = `发送加密${name}（网关上限 ${g.maxFileMB} MB）`;
+    }
     // 启动者配置面板只在隐藏路径 /cxhappy 且口令校验通过后显示，公开界面上不出现创世者入口
     const isFounder = FOUNDER_ROUTE && S.founderUnlocked;
     const editor = $('gw-founder-config');
@@ -2722,6 +2828,31 @@
     $('file-image').onchange = e => { handleAttachment(e.target.files[0], 'image'); e.target.value = ''; };
     $('file-video').onchange = e => { handleAttachment(e.target.files[0], 'video'); e.target.value = ''; };
     $('file-any').onchange = e => { handleAttachment(e.target.files[0], 'file'); e.target.value = ''; };
+    // 表情包面板：打开前确认已有会话；点击面板外自动收起
+    $('btn-sticker').onclick = () => {
+      if (!S.activePeer) { toast('请先选择会话'); return; }
+      toggleStickerPanel($('sticker-panel').classList.contains('hidden'));
+    };
+    $('file-sticker').onchange = async e => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      if (!f) return;
+      if (!f.type || !f.type.startsWith('image/')) { toast('表情包仅支持图片格式'); return; }
+      if (f.size > STICKER_MAX_BYTES) { toast(`表情图片过大（${sizeLabel(f.size)}），上限 ${STICKER_MAX_BYTES / (1024 * 1024)} MB`); return; }
+      try {
+        const data = await blobToBase64(f);
+        S.stickers.push({ name: safeName(f.name) || '表情包.png', mime: f.type || 'image/png', size: f.size, data });
+        await DB.setKV('stickers', S.stickers);
+        renderStickers();
+        toast('已添加到本机表情（只存本机，点击即可发送）');
+      } catch (err) { toast('表情读取失败：' + err.message); }
+    };
+    document.addEventListener('click', e => {
+      const p = $('sticker-panel');
+      if (!p || p.classList.contains('hidden')) return;
+      if (p.contains(e.target) || $('btn-sticker').contains(e.target)) return;
+      p.classList.add('hidden');
+    });
     $('btn-cancel-pending').onclick = () => cancelPending(S.activePeer);
     $('btn-save-confirm').onclick = confirmSavePlain;
 

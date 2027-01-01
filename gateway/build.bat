@@ -1,10 +1,17 @@
 @echo off
-rem ç¼–è¯‘ Go ç½‘å…³ï¼ˆWindowsï¼‰ï¼šäº§å‡º gateway\cxhappy-gateway.exe
-chcp 65001 >nul
+rem ±àÒë Go Íø¹Ø£¨Windows£©£º²ú³ö gateway\cxhappy-gateway.exe
+rem °æ±¾ºÅµ¥Ò»À´Ô´£ºversion.go£¨--version ²ÎÊı / Æô¶¯ÈÕÖ¾ / Windows ÎÄ¼şÊôĞÔ / GET /version£©
+rem ×¢Òâ£º±¾ÎÄ¼şÎª GBK + CRLF ±àÂë£¨cmd Åú´¦ÀíÒªÇó£©£¬ÇëÎğÓÃ UTF-8 ¹¤¾ßÖ±½Ó¸ÄĞ´
 cd /d "%~dp0"
+set APPVER=unknown
+for /f "tokens=3 delims= " %%a in ('findstr /C:"appVersion" version.go') do set APPVER=%%~a
+set APPVER=%APPVER:"=%
+rem versioninfo.syso£ºWindows ÎÄ¼şÊôĞÔÀïµÄ°æ±¾ºÅ¡£°æ±¾Éı¼¶ºóÈçĞè¸üĞÂÎÄ¼şÊôĞÔ£¬ÏÈ¸Ä versioninfo.json£¬
+rem ÔÙÓÃ goversioninfo ÖØĞÂÉú³É£ºgo install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
 go build -o cxhappy-gateway.exe .
 if errorlevel 1 (
-  echo ç¼–è¯‘å¤±è´¥ï¼šè¯·ç¡®è®¤å·²å®‰è£… Go 1.22+ å¹¶åŠ å…¥ PATH
+  echo ±àÒëÊ§°Ü£ºÇëÈ·ÈÏÒÑ°²×° Go 1.22+ ²¢¼ÓÈë PATH
   exit /b 1
 )
-echo å·²ç”Ÿæˆï¼š%cd%\cxhappy-gateway.exe
+echo ÒÑÉú³É£º%cd%\cxhappy-gateway.exe£¨°æ±¾ %APPVER%£©
+echo ²é¿´°æ±¾£ºcxhappy-gateway.exe --version
