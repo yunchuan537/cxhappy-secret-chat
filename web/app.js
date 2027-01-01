@@ -335,6 +335,12 @@
     if (FOUNDER_ROUTE) {
       // 创世者后台仅通过隐藏路径 /cxhappy 打开；口令校验在页面内完成（网关写配置另有服务端口令校验）
       if (isFounderIdent(ident)) {
+        if (ident.id !== FOUNDER_ID) {
+          // 自愈：早期版本生成的创世者身份位数不符（如 8 位 0），自动重建为当前固定创世者 ID
+          await DB.delKV('identity');
+          await createIdentity(true);
+          return;
+        }
         S.ident = ident;
         S.founderUnlocked = true;
         if (ident.privStore.mode === 'locked') {
@@ -848,6 +854,19 @@
     renderContacts();
     if (noticeText) toast(noticeText);
     return g;
+  }
+
+  /** 清空当前会话内容：仅删除该会话的全部本机消息记录，好友关系/群成员身份与群密钥全部保留 */
+  async function clearPeerRecords(peerId) {
+    const msgs = S.messages.filter(m => m.peerId === peerId);
+    for (const m of msgs) {
+      S.plainCache.delete(m.msgId);
+      try { await DB.delMessage(m.msgId); } catch (_) {}
+    }
+    S.messages = S.messages.filter(m => m.peerId !== peerId);
+    S.unread.delete(peerId);
+    if (S.activePeer === peerId) renderMessages();
+    renderContacts();
   }
 
   /** 群主解散群聊：向全部其他成员发出 G_DISBAND（走待发队列，离线成员上线后补发），随后销毁本群 */
@@ -2246,8 +2265,16 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.2.2';
+  const WEB_VERSION = 'v1.2.3';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.2.3', date: '2027-01-01', note: '会话详情清空记录 · 创世者身份自愈',
+      items: [
+        '会话详情支持清空当前会话内容：仅删除本机消息记录，好友关系/群成员身份与群密钥保留（群聊不清退）',
+        '好友详情「清空记录」、群聊详情「清空记录」+「退出群聊/解散群聊」双按钮分离',
+        '创世者身份自愈：早期版本生成的位数不符身份（如 8 位 0）登录时自动重建为固定 10 位创世者 ID'
+      ]
+    },
     {
       version: 'v1.2.2', date: '2027-01-01', note: '图片大图查看 · 网关状态一键直达',
       items: [
@@ -3064,22 +3091,24 @@
       renderContacts();
       toast('已删除好友');
     };
-    // 销毁会话（好友）：仅销毁本地加密聊天记录，好友关系与公钥保留
+    // 清空当前会话内容（好友）：仅删除本地加密聊天记录，好友关系与公钥保留
     $('btn-ci-destroy').onclick = async () => {
       const c = S.detailContact;
       if (!c) return;
-      if (!(await uiConfirm(`销毁与 ${c.name} 的会话？将删除全部本地加密聊天记录（好友关系保留），此操作不可恢复。`, { title: '销毁会话', danger: true, okText: '销毁' }))) return;
-      const msgs = S.messages.filter(m => m.peerId === c.id);
-      for (const m of msgs) {
-        S.plainCache.delete(m.msgId);
-        try { await DB.delMessage(m.msgId); } catch (_) {}
-      }
-      S.messages = S.messages.filter(m => m.peerId !== c.id);
-      S.unread.delete(c.id);
+      if (!(await uiConfirm(`清空与 ${c.name} 的会话内容？将删除全部本地聊天记录（好友关系保留），此操作不可恢复。`, { title: '清空记录', danger: true, okText: '清空' }))) return;
+      await clearPeerRecords(c.id);
       modal('modal-contact', false);
       if (S.activePeer === c.id) backFromChat();
-      renderContacts();
-      toast('已销毁会话：与 ' + c.name + ' 的本地聊天记录已全部删除');
+      toast('已清空与 ' + c.name + ' 的会话内容');
+    };
+    // 清空当前会话内容（群聊）：仅删除本群本机消息，群成员身份与群密钥保留、不清退群聊
+    $('btn-gi-clear').onclick = async () => {
+      const g = S.detailGroup;
+      if (!g || !S.groups.has(g.gid)) return;
+      if (!(await uiConfirm(`清空群聊「${g.name}」的会话内容？将删除本群全部本地聊天记录（不清退群聊，仅删除本机消息），此操作不可恢复。`, { title: '清空记录', danger: true, okText: '清空' }))) return;
+      await clearPeerRecords('g:' + g.gid);
+      modal('modal-group', false);
+      toast('已清空群聊「' + g.name + '」的会话内容');
     };
     // 销毁会话（群聊）：普通成员=退出群聊并销毁本群记录；群主=解散群聊
     $('btn-gi-destroy').onclick = async () => {

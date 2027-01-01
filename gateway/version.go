@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.2.2"
+	appVersion  = "v1.2.3"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,16 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.2.3",
+		Date:    "2027-01-01",
+		Note:    "会话详情清空记录 · 创世者身份自愈",
+		Items: []string{
+			"会话详情支持清空当前会话内容：仅删除本机消息记录，好友关系/群成员身份与群密钥保留（群聊不清退）",
+			"好友详情「清空记录」、群聊详情「清空记录」+「退出群聊/解散群聊」双按钮分离",
+			"创世者身份自愈：早期版本生成的位数不符身份（如 8 位 0）登录时自动重建为固定 10 位创世者 ID",
+		},
+	},
 	{
 		Version: "v1.2.2",
 		Date:    "2027-01-01",
