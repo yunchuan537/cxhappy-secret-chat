@@ -22,7 +22,7 @@ const MIME = {
 
 http.createServer((req, res) => {
   let rel = decodeURIComponent(req.url.split('?')[0]);
-  // 创始者后台不提供页面入口，仅可通过隐藏地址 /cxhappy 打开（仍由页面内的创世口令校验把关）
+  // 创世者后台不提供页面入口，仅可通过隐藏地址 /cxhappy 打开（仍由页面内的创世口令校验把关）
   if (/^\/cxhappy\/?$/i.test(rel)) rel = '/index.html';
   if (rel === '/') rel = '/index.html';
   const file = path.resolve(ROOT, '.' + rel);
