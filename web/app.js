@@ -409,6 +409,19 @@
     if (isSelfId(peerId)) return true; // 自己给自己发消息无需在线探测
     return Date.now() - (S.presence.get(peerId) || 0) < PRESENCE_TTL;
   }
+  /** 等待对方在线：主动探测并轮询 presence，超时判定离线（加好友必须对方在线） */
+  function waitPresence(peerId, timeoutMs = 5000) {
+    if (isOnline(peerId)) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const t0 = Date.now();
+      probePeer(peerId);
+      const timer = setInterval(() => {
+        if (isOnline(peerId)) { clearInterval(timer); resolve(true); }
+        else if (Date.now() - t0 > timeoutMs) { clearInterval(timer); resolve(false); }
+        else probePeer(peerId);
+      }, 300);
+    });
+  }
   function refreshPresence(peerId, ts = Date.now()) {
     if (!C.validId(peerId)) return;
     S.presence.set(peerId, ts);
@@ -1268,6 +1281,12 @@
   }
   /** 扫码/邀请码：对方主动出示名片，导入后回传自己的公钥完成双向绑定 */
   async function importInvite(info) {
+    // 加好友必须对方在线：不在线则提醒，不保存联系人、不发密钥握手
+    if (S.net && S.net.online && info && info.id && !isSelfId(info.id)) {
+      if (!(await waitPresence(info.id))) {
+        throw new Error('对方当前不在线，无法添加。好友添加需要双方都在线（对方上线后再试）；本应用不保存离线申请。');
+      }
+    }
     const c = await saveContact(info);
     if (S.net && S.net.online) {
       S.net.send({ t: 'KEY_SHARE', from: S.ident.id, to: c.id, mid: C.uuid(), ts: Date.now(), pubB64: S.ident.pubB64, gwFrom: S.net.activeUrl || '' });
@@ -1286,18 +1305,22 @@
   function renderContacts() {
     const box = $('contact-list');
     box.innerHTML = '';
-    if (S.contacts.size === 0 && S.groups.size === 0) {
-      const e = el('div', 'contact-empty', '暂无好友\n\n点击「＋ 加好友」扫码或输入对方 10 位 ID，或「＋ 建群」创建加密群聊');
+    const friendsTab = S.tab === 'friends';
+    if (S.contacts.size === 0 && (friendsTab || S.groups.size === 0)) {
+      const e = el('div', 'contact-empty', friendsTab
+        ? '暂无好友\n\n点击「＋ 加好友」扫码或输入对方 10 位 ID（需对方在线）'
+        : '暂无会话\n\n点击「＋ 加好友」扫码或输入对方 10 位 ID，或「＋ 建群」创建加密群聊');
       e.style.whiteSpace = 'pre-line';
       box.append(e);
       return;
     }
     const entries = [];
     for (const c of S.contacts.values()) {
+      if (friendsTab) { entries.push({ kind: 'c', item: c, target: c.id, ts: c.addedAt, plain: true }); continue; }
       const lm = lastMessage(c.id);
       entries.push({ kind: 'c', item: c, target: c.id, ts: lm ? lm.ts : c.addedAt });
     }
-    for (const g of S.groups.values()) {
+    if (!friendsTab) for (const g of S.groups.values()) {
       const target = 'g:' + g.gid;
       const lm = lastMessage(target);
       entries.push({ kind: 'g', item: g, target, ts: lm ? lm.ts : (g.createdAt || 0) });
@@ -1324,7 +1347,7 @@
         }
         meta.append(top);
         meta.append(el('div', 'contact-id', c.id));
-        const last = lastMessage(c.id);
+        const last = e.plain ? null : lastMessage(c.id);
         if (last) meta.append(el('div', 'contact-preview',
           last.dir === 'out' ? (last.status === 'pending'
             ? (isOnline(c.id) ? '我：等待对方确认' : '我：留存本地 · 待上线补发')
@@ -1968,6 +1991,7 @@
     $('chat-empty').classList.toggle('hidden', tab === 'me' || !!S.activePeer);
     $('chat-view').classList.toggle('hidden', tab === 'me' || !S.activePeer);
     $('me-view').classList.toggle('hidden', tab !== 'me');
+    if (tab !== 'me') renderContacts();
     if (tab === 'me') renderMe();
   }
 
@@ -2647,6 +2671,16 @@
         $('add-msg').textContent = S.settings.gateways.length
           ? '网关均未在线，无法发送密钥握手请求'
           : '至少配置一个网关才能通讯，请先到「我的」添加转发网关';
+        return;
+      }
+      // 加好友必须对方在线：不存在给不在线的人发出申请；先探测，不在线则明确提醒
+      const btn = $('btn-send-keyreq');
+      btn.disabled = true;
+      $('add-msg').textContent = '正在探测对方是否在线…';
+      const online = await waitPresence(id);
+      btn.disabled = false;
+      if (!online) {
+        $('add-msg').textContent = '对方当前不在线，无法添加。好友添加需要双方都在线（对方上线后再试）；本应用不保存离线申请。';
         return;
       }
       const sent = S.net.send({
