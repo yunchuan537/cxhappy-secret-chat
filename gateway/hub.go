@@ -27,12 +27,12 @@ import (
 
 const (
 	maxClientMB = 200
-	founderID   = "00000000"
+	founderID   = "0000000000"
 	peerTTL     = 15 * time.Second
 	viaMaxHops  = 12
 )
 
-var idPattern = regexp.MustCompile(`^(?:[a-z0-9]{10}|00000000)$`)
+var idPattern = regexp.MustCompile(`^[a-z0-9]{10}$`) // 创世者 ID 0000000000 本身即 10 位合法 ID
 
 // ---------- JSON 小工具：保留原始数字，避免大整数精度漂移 ----------
 

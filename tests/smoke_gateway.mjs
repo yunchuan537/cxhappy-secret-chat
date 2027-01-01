@@ -124,8 +124,8 @@ try {
   }, 'stats aggregate across peers', 80);
   check('统计聚合（用户数/转发数/在线数/Top5/在线网关数）',
     s.ok && s.totalUsers === 2 && s.onlineUsers === 2 && s.onlineGateways === 2 &&
-    s.topGateways.length === 2 && s.messages >= 1 && s.founder === '00000000' && s.persistence === false,
-    `users=${s.totalUsers}, online=${s.onlineUsers}, gws=${s.onlineGateways}, msgs=${s.messages}`);
+    s.topGateways.length === 2 && s.messages >= 1 && s.founder === '0000000000' && s.persistence === false,
+    `users=${s.totalUsers}, online=${s.onlineUsers}, gws=${s.onlineGateways}, msgs=${s.messages}, top=${s.topGateways.length}, founder=${s.founder}`);
 
   const wsErr = await client(GW1, 'BAD');
   const err = await wsErr.next(m => m.t === 'ERROR');

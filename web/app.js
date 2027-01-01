@@ -10,7 +10,7 @@
   const RECALL_WINDOW = 2 * 60 * 1000; // 已发送消息 2 分钟内可撤销
   const PRESENCE_TTL = 12000;          // 最近一次收到对方数据包的有效期
   const PROBE_TIMEOUT = 4000;          // 主动探测无回应即判定离线
-  const FOUNDER_ID = '00000000';
+  const FOUNDER_ID = '0000000000';
   // 创世口令不保存明文：仅保存加盐 PBKDF2-SHA256 哈希（pbkdf2$sha256$迭代$盐$哈希）。
   // 校验时先请求网关做权威判断（服务端持有 ADMIN_PASS / 哈希），全部网关不可达时才回退到本地哈希比对。
   const FOUNDER_PASS_HASH = 'pbkdf2$sha256$210000$hYt0mHfW+7xpFoeN6+093w==$IdXrMBtazuD+nsvD6WO24mV03KuZynWt1mZ5p1cWGCY=';
@@ -59,7 +59,7 @@
     return verifyFounderHash(pass);
   }
 
-  // 创始者入口不展示在公开页面，只能通过隐藏地址 /cxhappy（或 #cxhappy）进入
+  // 创世者入口不展示在公开页面，只能通过隐藏地址 /cxhappy（或 #cxhappy）进入
   const FOUNDER_ROUTE = (() => {
     const p = location.pathname.replace(/\/+$/, '');
     return /^\/cxhappy$/i.test(p) || location.hash.toLowerCase() === '#cxhappy' ||
@@ -130,20 +130,24 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
 
-  // 复制文本：优先 navigator.clipboard；http 非安全上下文（公网 IP 访问）没有该 API，
-  // 自动退回隐藏 textarea + execCommand('copy')，不再出现「复制失败，请手动」。
+  // 复制文本：安全上下文优先 navigator.clipboard；否则（或失败时）退回隐藏 textarea + execCommand('copy')
   async function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      return;
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); return; } catch (e) { /* 退回 execCommand */ }
     }
     const ta = document.createElement('textarea');
     ta.value = text;
+    ta.setAttribute('readonly', '');
     ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
     ta.style.opacity = '0';
     document.body.append(ta);
-    ta.focus(); ta.select();
-    const ok = document.execCommand('copy');
+    ta.focus();
+    ta.select();
+    try { ta.setSelectionRange(0, text.length); } catch (e) { /* 忽略 */ }
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
     ta.remove();
     if (!ok) throw new Error('copy failed');
   }
@@ -191,9 +195,9 @@
   function isRevoked(mid) {
     return mid && S.messages.some(m => m.dir === 'sys' && m.revokedMid === mid);
   }
-  // 公网默认部署地址：网页 http://183.129.231.254:38601/  网关 38602 / 38603
+  // 公网默认部署地址：网页 http://183.129.231.254:38601/  默认网关 38602（可自行添加更多，降低默认复杂度）
   const DEFAULT_GATEWAY_HOST = '183.129.231.254';
-  const DEFAULT_GATEWAY_PORTS = [38602, 38603];
+  const DEFAULT_GATEWAY_PORTS = [38602];
   function defaultGateways() {
     // 支持通过 ?gw=ws://host:port 预设网关，便于自定义/多网关部署
     const custom = [...new Set(new URLSearchParams(location.search).getAll('gw').filter(Boolean))];
@@ -236,7 +240,7 @@
         $('founder-pass').value = '';
         $('founder-msg').textContent = '';
       }
-      toast(founder ? '创始者身份已生成：' + FOUNDER_ID : '身份已生成：' + rec.id);
+      toast(founder ? '创世者身份已生成：' + FOUNDER_ID : '身份已生成：' + rec.id);
       btn.disabled = false; btn.textContent = label;
       await boot();
     } catch (e) {
@@ -265,7 +269,7 @@
     S.founderGuest = false;
 
     if (FOUNDER_ROUTE) {
-      // 创始者后台仅通过隐藏路径 /cxhappy 打开；口令校验在页面内完成（网关写配置另有服务端口令校验）
+      // 创世者后台仅通过隐藏路径 /cxhappy 打开；口令校验在页面内完成（网关写配置另有服务端口令校验）
       if (isFounderIdent(ident)) {
         S.ident = ident;
         S.founderUnlocked = true;
@@ -2145,7 +2149,7 @@
     if (info) info.textContent = text;
     const admin = $('admin-gw-config');
     if (admin) admin.textContent = text;
-    // 启动者配置面板只在隐藏路径 /cxhappy 且口令校验通过后显示，公开界面上不出现创始者入口
+    // 启动者配置面板只在隐藏路径 /cxhappy 且口令校验通过后显示，公开界面上不出现创世者入口
     const isFounder = FOUNDER_ROUTE && S.founderUnlocked;
     const editor = $('gw-founder-config');
     if (editor) editor.classList.toggle('hidden', !isFounder);
@@ -2312,7 +2316,7 @@
 
   function openAdmin() {
     const allowed = (S.ident && isFounderIdent(S.ident)) || (FOUNDER_ROUTE && S.founderUnlocked);
-    if (!allowed) { toast('仅创始者可查看后台统计'); return; }
+    if (!allowed) { toast('仅创世者可查看后台统计'); return; }
     $('btn-admin-back').textContent = S.founderGuest ? '返回应用首页' : '返回应用';
     showView('admin');
     renderGatewayLimit();
@@ -2569,7 +2573,7 @@
       $('founder-msg').textContent = '';
       const ident = await DB.getKV('identity');
       if (!ident) {
-        // 干净浏览器：生成固定创始者身份 00000000，并直接进入后台
+        // 干净浏览器：生成固定创世者身份 0000000000，并直接进入后台
         await createIdentity(true);
         return;
       }

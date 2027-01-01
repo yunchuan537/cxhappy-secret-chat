@@ -62,7 +62,7 @@ window.CXKCrypto = (() => {
     return id;
   }
 
-  const FOUNDER_ID = '00000000';
+  const FOUNDER_ID = '0000000000';
   function validId(id) { return typeof id === 'string' && (/^[a-z0-9]{10}$/.test(id) || id === FOUNDER_ID); }
 
   function uuid() {
