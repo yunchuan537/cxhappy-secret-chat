@@ -305,11 +305,11 @@ cxk/
 ## 十一、版本与升级记录 · 构件库
 
 - **版本号与升级记录是网关的一部分**：运行中的网关通过 `GET /version` 对外提供 `{app, version, releasedAt, changelog}`（`/health`、`/stats`、`/config` 也都带 `version` 字段）；仓库根目录的 `CHANGELOG.md` 与网关内置记录保持一致，客户端右上角「助」帮助弹层会自动拉取并展示当前版本与升级记录。
-- **构件库 `dist/`**：与源码同一提交、版本一致的编译产物，下载即用——
+- **构件库在 GitHub Release，不在源码目录**：源码归源码，编译好的产物挂在 Release 上（Assets 独立存储、独立直链，与仓库代码分离），用户完全不需要碰源码。地址：<https://github.com/yunchuan537/cxhappy-secret-chat/releases> ——
   - 网关：`cxhappy-gateway-windows-amd64.exe`、`cxhappy-gateway-linux-amd64`、`cxhappy-gateway-linux-arm64`、`cxhappy-gateway-macos-amd64`、`cxhappy-gateway-macos-arm64`；
-  - App/网页：`cxhappy-web-v1.0.0.zip`（PWA 静态文件，任何静态服务器解压即用）、`cxhappy-app-debug-v1.0.0.apk`（Android 安装包，Debug 签名）；
-  - 用法详见 `dist/README.md`。
-- 重新出构件：网关在 `gateway/` 下 `GOOS=xxx GOARCH=yyy go build -ldflags "-s -w" -o ../dist/...`；App 见「九、App 版打包」。
+  - 网页/App：`cxhappy-web-v1.0.0.zip`（PWA 静态文件，任何静态服务器解压即用）；
+  - 用法见 Release 说明（网关启动参数、macOS Gatekeeper 放行、网页版 `node server.mjs` 本地运行等）。
+- 重新出构件：网关在 `gateway/` 下 `GOOS=xxx GOARCH=yyy go build -ldflags "-s -w" -o ../dist/...`，然后把 `dist/` 内容上传为新 Release 的 Assets；App 见「九、App 版打包」。
 
 ## 十二、开源与共建
 
