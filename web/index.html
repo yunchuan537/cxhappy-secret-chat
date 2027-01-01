@@ -25,7 +25,6 @@
       <div><b>端到端加密</b><span>接收方公钥加密 · 网关零存储</span></div>
     </div>
     <button id="btn-create-id" class="cxk-btn cxk-btn-primary cxk-btn-block setup-cta">生成我的密聊身份</button>
-    <button id="btn-founder-entry" class="cxk-btn cxk-btn-ghost cxk-btn-block">创世人身份入口（00000000）</button>
     <p class="setup-note">身份与密钥在本机生成，不经过任何服务器<br>创想happy出品 · 创想快客第 001 款 · 免费使用</p>
   </div>
 </section>
@@ -60,6 +59,22 @@
   </div>
 </section>
 
+<!-- ============ 创始人后台入口（隐藏路径 /cxhappy） ============ -->
+<section id="view-founder" class="full-view hidden">
+  <div class="setup-wrap">
+    <div class="setup-seal">创</div>
+    <h1 class="setup-title">创始人后台</h1>
+    <p class="setup-tagline">创想.密聊 · 仅创始人可访问</p>
+    <div class="cxk-card">
+      <label class="field-label">创世口令</label>
+      <input id="founder-pass" class="cxk-input" type="password" placeholder="请输入创世口令">
+      <p id="founder-msg" class="form-err"></p>
+      <button id="btn-founder-create" class="cxk-btn cxk-btn-primary cxk-btn-block">进入后台</button>
+    </div>
+    <p class="setup-note">本页面仅通过隐藏地址 /cxhappy 打开，不在公开界面提供入口</p>
+  </div>
+</section>
+
 <!-- ============ 主界面 ============ -->
 <section id="view-main" class="app-shell hidden">
   <header class="cxk-header app-header">
@@ -73,7 +88,6 @@
     <div class="header-right">
       <span id="badge-net" class="hdr-badge"><span class="cxk-dot"></span>连接中</span>
       <button id="btn-requests" class="hdr-icon req-btn" title="好友申请">申<span id="req-count" class="req-dot hidden">0</span></button>
-      <button id="btn-admin" class="hdr-icon hidden" title="后台统计">台</button>
       <button id="btn-my-qr" class="hdr-icon" title="我的二维码">码</button>
     </div>
   </header>
@@ -122,6 +136,7 @@
           <span>🌐 网关仅转发不存储</span>
         </div>
         <button id="btn-empty-add" class="cxk-btn cxk-btn-primary">扫码 / 输入 ID 加好友</button>
+        <button id="btn-self-chat" class="cxk-btn cxk-btn-ghost">给自己发消息 · 本机加密备忘</button>
       </div>
 
       <!-- 对话 -->
@@ -165,17 +180,12 @@
                 <button id="btn-copy-id" class="cxk-btn cxk-btn-sm">复制 ID</button>
                 <button id="btn-copy-code" class="cxk-btn cxk-btn-sm">复制邀请码</button>
                 <button id="btn-show-qr" class="cxk-btn cxk-btn-sm cxk-btn-primary">出示二维码</button>
+                <button id="btn-self-chat-me" class="cxk-btn cxk-btn-sm">给自己发消息</button>
               </div>
             </div>
             <div class="kv-row"><span>公钥指纹</span><b id="me-fp" class="cxk-mono"></b></div>
             <div class="kv-row"><span>创建时间</span><b id="me-created"></b></div>
             <div class="kv-row"><span>私钥保护</span><b id="me-lock-state"></b></div>
-          </div>
-
-          <div id="admin-card" class="cxk-card hidden">
-            <div class="cxk-card-title">创世人 · 后台统计</div>
-            <p class="muted">创世人 ID <b class="cxk-mono">00000000</b> 专属：查看累计生成用户、历史转发消息与在线网关统计。</p>
-            <button id="btn-open-admin" class="cxk-btn cxk-btn-primary cxk-btn-sm">打开后台统计</button>
           </div>
 
           <div id="pwd-card" class="cxk-card">
@@ -214,14 +224,6 @@
             <div class="gw-config-block">
               <div class="top5-title">网关附件上限与原因说明</div>
               <div id="gw-limit-info" class="gw-summary">加载中…</div>
-              <div id="gw-founder-config" class="founder-config hidden">
-                <label class="field-label">启动者设置 · 单文件上限（MB，1~200）</label>
-                <input id="gw-max-mb" class="cxk-input" type="number" min="1" max="200" step="1" value="20">
-                <label class="field-label">限制原因说明（向发送方展示）</label>
-                <textarea id="gw-reason" class="cxk-textarea" rows="3"></textarea>
-                <button id="btn-save-gw-config" class="cxk-btn cxk-btn-primary cxk-btn-sm">保存到网关并同步互联网关</button>
-                <p class="muted small">此配置保存在运行中的网关内存，重启网关可恢复为启动环境变量设定；创世口令默认 CXK2027（可用 ADMIN_PASS 修改）。</p>
-              </div>
             </div>
           </div>
 
@@ -284,6 +286,14 @@
       <div class="cxk-card">
         <div class="cxk-card-title">启动者网关附件配置</div>
         <div id="admin-gw-config" class="gw-summary">加载中…</div>
+        <div id="gw-founder-config" class="founder-config hidden">
+          <label class="field-label">启动者设置 · 单文件上限（MB，1~200）</label>
+          <input id="gw-max-mb" class="cxk-input" type="number" min="1" max="200" step="1" value="20">
+          <label class="field-label">限制原因说明（向发送方展示）</label>
+          <textarea id="gw-reason" class="cxk-textarea" rows="3"></textarea>
+          <button id="btn-save-gw-config" class="cxk-btn cxk-btn-primary cxk-btn-sm">保存到网关并同步互联网关</button>
+          <p class="muted small">此配置保存在运行中的网关内存，重启网关可恢复为启动环境变量设定；创世口令默认 CXK2027（可用 ADMIN_PASS 修改）。</p>
+        </div>
       </div>
       <p class="muted small">统计仅含计数与用户 ID 摘要；网关仍零落盘、不存储任何消息内容。</p>
     </div>
@@ -387,21 +397,6 @@
     保存的文件为<b>解密后的原始文件</b>，将脱离本应用的加密保护，<b>请自行保证数据安全</b>。</p>
     <div class="btn-row">
       <button id="btn-save-confirm" class="cxk-btn cxk-btn-primary cxk-btn-sm">我已了解，保存到本地</button>
-      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
-    </div>
-  </div>
-</div>
-
-<!-- ============ 弹层：创世人身份 ============ -->
-<div id="modal-founder" class="cxk-modal-mask hidden">
-  <div class="cxk-modal">
-    <h3>创世人身份 · 00000000</h3>
-    <p class="muted">创世人可查看全网关后台统计。请输入创世口令，本机将生成固定 ID <b class="cxk-mono">00000000</b> 与独立密钥对。</p>
-    <label class="field-label">创世口令</label>
-    <input id="founder-pass" class="cxk-input" type="password" placeholder="请输入创世口令">
-    <p id="founder-msg" class="form-err"></p>
-    <div class="btn-row">
-      <button id="btn-founder-create" class="cxk-btn cxk-btn-primary cxk-btn-sm">创建创世人身份</button>
       <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
     </div>
   </div>

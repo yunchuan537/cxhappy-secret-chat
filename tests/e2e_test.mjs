@@ -64,6 +64,7 @@ function staticServer() {
     '.svg':'image/svg+xml', '.json':'application/json', '.webmanifest':'application/manifest+json' };
   const s = http.createServer((req, res) => {
     let p = decodeURIComponent(req.url.split('?')[0]);
+    if (/^\/cxhappy\/?$/i.test(p)) p = '/index.html'; // 与 web/server.mjs 一致：隐藏路径打开创始人后台
     if (p === '/') p = '/index.html';
     const full = path.resolve(WEB_ROOT, '.' + p);
     if (!full.startsWith(WEB_ROOT) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); res.end('404'); return; }
@@ -670,29 +671,38 @@ async function main() {
     (await I.evaluate('document.getElementById("net-warning").classList.contains("hidden")')) &&
     (await I.evaluate('document.getElementById("badge-net").textContent')).includes('主用'));
 
-  // 创世人 00000000 与后台统计
+  // 创世人隐藏入口 /cxhappy 与后台统计
   mark('创世人后台 K');
   const CDP11 = 19234;
+  const FOUNDER_URL = `http://127.0.0.1:${WEB}/cxhappy?gw=ws://127.0.0.1:${GW1}&gw=ws://127.0.0.1:${GW2}&test=1`;
   launchChrome(CDP11, path.join(tempDir, 'k'), [GW1, GW2]);
   const K = await cdp(CDP11);
   await ready(K);
+  check('公开启动页不展示创始人入口',
+    await K.evaluate('!document.getElementById("btn-founder-entry") && !document.getElementById("modal-founder") && !document.getElementById("view-founder") || document.getElementById("view-founder").classList.contains("hidden")'));
   await K.evaluate('document.getElementById("btn-create-id").click()');
   await waitUntil(K, '!document.getElementById("view-main").classList.contains("hidden")', 'K ready');
-  check('普通用户不可见后台统计入口', await K.evaluate('document.getElementById("btn-admin").classList.contains("hidden")'));
+  check('普通用户不可见后台统计入口（标题栏/我的页均无）',
+    await K.evaluate('!document.getElementById("btn-admin") && !document.getElementById("admin-card") && !document.getElementById("btn-open-admin")'));
   await K.evaluate('document.querySelector("[data-tab=me]").click(); document.getElementById("btn-destroy").click(); document.getElementById("destroy-confirm").value="销毁"; document.getElementById("btn-destroy-yes").click()');
   await waitUntil(K, '!document.getElementById("view-destroyed").classList.contains("hidden")', 'K destroyed');
   await K.evaluate('document.getElementById("btn-new-identity").click()');
   await waitUntil(K, '!document.getElementById("view-setup").classList.contains("hidden")', 'K setup');
-  await K.evaluate('document.getElementById("btn-founder-entry").click(); document.getElementById("founder-pass").value="CXK2027"; document.getElementById("btn-founder-create").click()');
-  await waitUntil(K, '!document.getElementById("view-main").classList.contains("hidden") && document.getElementById("me-id").textContent === "00000000"', 'founder identity');
-  check('创世人身份固定 ID 00000000 且显示后台入口',
-    !(await K.evaluate('document.getElementById("btn-admin").classList.contains("hidden")')) &&
-    !(await K.evaluate('document.getElementById("admin-card").classList.contains("hidden")')));
-  await waitUntil(K, '!document.getElementById("modal-pwd-advice").classList.contains("hidden")', 'K pwd advice', 40);
-  await K.evaluate('document.getElementById("btn-advice-later").click()');
-  await K.evaluate('document.getElementById("btn-admin").click()');
-  await waitUntil(K, '!document.getElementById("view-admin").classList.contains("hidden")', 'admin view');
-  await waitUntil(K, 'document.getElementById("stat-users").textContent !== "--" && Number(document.getElementById("stat-msgs").textContent) > 0', 'stats loaded');
+  check('销毁重开后的启动页同样不展示创始人入口', await K.evaluate('!document.getElementById("btn-founder-entry")'));
+  // 通过隐藏地址 /cxhappy 打开创始人后台（公开界面无任何入口）
+  await K.send('Page.navigate', { url: FOUNDER_URL });
+  await sleep(400);
+  await ready(K);
+  await waitUntil(K, '!document.getElementById("view-founder").classList.contains("hidden")', 'founder gate');
+  check('隐藏地址 /cxhappy 打开创始人后台口令页',
+    await K.evaluate('!document.getElementById("view-founder").classList.contains("hidden") && !!document.getElementById("founder-pass") && !!document.getElementById("btn-founder-create")'));
+  await K.evaluate('document.getElementById("founder-pass").value="wrong-pass"; document.getElementById("btn-founder-create").click()');
+  await sleep(250);
+  check('创世口令错误被拒绝', await K.evaluate('document.getElementById("founder-msg").textContent.includes("不正确")'));
+  await K.evaluate('document.getElementById("founder-pass").value="CXK2027"; document.getElementById("btn-founder-create").click()');
+  await waitUntil(K, '!document.getElementById("view-admin").classList.contains("hidden") && document.getElementById("stat-users").textContent !== "--"', 'admin view', 80);
+  check('创始人固定 ID 00000000 且口令正确后直接进入后台统计',
+    await K.evaluate('document.getElementById("me-id").textContent === "00000000" && document.getElementById("view-founder").classList.contains("hidden")'));
   if (process.env.SHOT) {
     const adm = await K.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(ROOT, 'tests/preview-admin.png'), Buffer.from(adm.data, 'base64'));
@@ -761,12 +771,15 @@ async function main() {
     `上限与原因均展示，原因 ${gwLimitModal.reason.length} 字`);
   await P.evaluate('document.querySelector("#modal-limit-warn .modal-close").click()');
 
-  // ===== 创世人在「我的」配置网关上限并同步至互联网关 =====
+  // ===== 创始人经隐藏地址重新进入后台，配置网关上限并同步至互联网关 =====
   mark('创世人改上限并同步');
-  await K.evaluate('document.querySelector("[data-tab=me]").click()');
-  await sleep(300);
-  const founderCfgView = await K.evaluate('({shown:!document.getElementById("gw-founder-config").classList.contains("hidden"), info:document.getElementById("gw-limit-info").textContent})');
-  check('创世人可见网关附件上限配置与原因说明', founderCfgView.shown && founderCfgView.info.includes(defaultReason));
+  await K.send('Page.navigate', { url: FOUNDER_URL });
+  await sleep(400);
+  await ready(K);
+  await waitUntil(K, '!document.getElementById("view-admin").classList.contains("hidden") && document.getElementById("stat-users").textContent !== "--"', 'K founder console reenter', 80);
+  await sleep(400);
+  const founderCfgView = await K.evaluate('({shown:!document.getElementById("gw-founder-config").classList.contains("hidden"), info:document.getElementById("admin-gw-config").textContent, meInfo:document.getElementById("gw-limit-info").textContent})');
+  check('创始人口令进入后台可见网关附件上限配置与原因说明', founderCfgView.shown && founderCfgView.info.includes(defaultReason) && founderCfgView.meInfo.includes(defaultReason));
   await K.evaluate(`document.getElementById('gw-max-mb').value='30'; document.getElementById('btn-save-gw-config').click(); document.getElementById('gw-pass-input').value='CXK2027'; document.getElementById('btn-gw-pass-ok').click()`);
   await waitUntil(K, 'document.getElementById("gw-limit-info").textContent.includes("30 MB")', 'config saved', 60);
   await sleep(800);
@@ -799,6 +812,28 @@ async function main() {
   check('文件消息可解密保存为原文件（字节一致）',
     outBuf.length === 8192 && fileBytes.every((v, i) => outBuf[i] === v) && outBuf[8191] === ((8191 * 17) & 255),
     `${outBuf.length} bytes`);
+
+  // ===== 支持给自己发送消息（本机加密备忘，不经过网关） =====
+  mark('给自己发消息');
+  await P.evaluate('document.querySelector("[data-tab=me]").click(); document.getElementById("btn-self-chat-me").click()');
+  await waitUntil(P, '!document.getElementById("chat-view").classList.contains("hidden") && document.getElementById("chat-name").textContent === "我自己"', 'self chat open');
+  const selfMsg = '给自己的加密备忘-2027';
+  await P.evaluate(`document.getElementById("msg-input").value = ${JSON.stringify(selfMsg)}; document.getElementById("btn-send").click()`);
+  await waitUntil(P, `document.getElementById("msg-list").textContent.includes(${JSON.stringify(selfMsg)})`, 'self message rendered');
+  await sleep(300);
+  const selfView = await P.evaluate(`({
+    sub: document.getElementById("chat-sub").textContent,
+    meta: document.querySelector("#msg-list .msg-row.out .msg-meta") ? document.querySelector("#msg-list .msg-row.out .msg-meta").textContent : "",
+    active: document.querySelector("#contact-list .contact-item.active") ? document.querySelector("#contact-list .contact-item.active").textContent : "",
+    pending: !document.getElementById("pending-banner").classList.contains("hidden")
+  })`);
+  check('支持给自己发送消息（本机加密备忘，立即送达且无需对方在线）',
+    selfView.sub.includes('本机加密备忘') && selfView.meta.includes('已送达') &&
+    selfView.active.includes('我自己') && selfView.active.includes('本机') && !selfView.pending,
+    JSON.stringify(selfView));
+  // 切回与 Q 的会话，继续后续黑名单用例
+  await P.evaluate(`[...document.querySelectorAll("#contact-list .contact-item")].find(el => el.querySelector(".contact-id").textContent === ${JSON.stringify(infoQ.id)}).click()`);
+  await waitUntil(P, 'document.getElementById("chat-name").textContent !== "我自己"', 'P back to Q');
 
   // ===== 黑名单防骚扰 =====
   mark('黑名单防骚扰');

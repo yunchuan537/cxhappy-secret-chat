@@ -12,6 +12,13 @@
   const PROBE_TIMEOUT = 4000;          // 主动探测无回应即判定离线
   const FOUNDER_ID = '00000000';
   const FOUNDER_PASS = 'CXK2027';
+  // 创始人入口不展示在公开页面，只能通过隐藏地址 /cxhappy（或 #cxhappy）进入
+  const FOUNDER_ROUTE = (() => {
+    const p = location.pathname.replace(/\/+$/, '');
+    return /^\/cxhappy$/i.test(p) || location.hash.toLowerCase() === '#cxhappy' ||
+      new URLSearchParams(location.search).get('founder') === '1';
+  })();
+  const SELF_NAME = '我自己';
   const MAX_ATTACHMENT = 200 * 1024 * 1024; // 文件/图片/视频应用硬上限 200MB
   const DEFAULT_LIMIT_REASON = '由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关，私有网关仅限内部沟通，如果能够开放出去给世界使用，则表示莫大欢迎，宣扬我为人人、人人为我的，共建、共享开源精神';
 
@@ -41,6 +48,8 @@
     adminStats: null,
     adminTimer: null,
     statsTimer: null,
+    founderUnlocked: false, // 仅 /cxhappy 路径通过创世口令后为 true
+    founderGuest: false,    // 本机已有普通身份时，以访客控制台进入后台（不覆盖原身份）
     scan: { stream: null, timer: null, running: false }
   };
 
@@ -54,7 +63,7 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
   }
   function showView(name) {
-    for (const v of ['setup', 'unlock', 'destroyed', 'main', 'admin']) {
+    for (const v of ['setup', 'unlock', 'destroyed', 'main', 'admin', 'founder']) {
       $('view-' + v).classList.toggle('hidden', v !== name);
     }
   }
@@ -108,9 +117,16 @@
   }
 
   // ---------- 身份与启动 ----------
+  function isFounderIdent(ident) {
+    return !!(ident && (ident.founder || ident.id === FOUNDER_ID));
+  }
+  function isSelfId(id) {
+    return !!(S.ident && id === S.ident.id);
+  }
+
   async function createIdentity(founder = false) {
     const btnId = founder ? 'btn-founder-create' : 'btn-create-id';
-    const label = founder ? '创建创世人身份' : '生成我的密聊身份';
+    const label = founder ? '进入后台' : '生成我的密聊身份';
     const btn = $(btnId);
     btn.disabled = true; btn.textContent = '本机生成 RSA-2048 密钥对中…';
     try {
@@ -125,10 +141,12 @@
       await DB.setKV('identity', rec);
       await DB.setKV('settings', { gateways: defaultGateways() });
       ident.privRaw.fill(0);
-      modal('modal-founder', false);
-      $('founder-pass').value = '';
-      $('founder-msg').textContent = '';
+      if (founder) {
+        $('founder-pass').value = '';
+        $('founder-msg').textContent = '';
+      }
       toast(founder ? '创世人身份已生成：' + FOUNDER_ID : '身份已生成：' + rec.id);
+      btn.disabled = false; btn.textContent = label;
       await boot();
     } catch (e) {
       toast('生成失败：' + e.message);
@@ -150,12 +168,40 @@
   }
   async function runBoot() {
     await DB.open();
-    if (await DB.getKV('destroyed')) { showView('destroyed'); return; }
     const ident = await DB.getKV('identity');
-    if (!ident) { showView('setup'); return; }
-    S.ident = ident;
     const st = await DB.getKV('settings');
     S.settings = (st && Array.isArray(st.gateways)) ? st : { gateways: defaultGateways() };
+    S.founderGuest = false;
+
+    if (FOUNDER_ROUTE) {
+      // 创始人后台仅通过隐藏路径 /cxhappy 打开；口令校验在页面内完成（网关写配置另有服务端口令校验）
+      if (isFounderIdent(ident)) {
+        S.ident = ident;
+        S.founderUnlocked = true;
+        if (ident.privStore.mode === 'locked') {
+          $('unlock-pwd').value = '';
+          $('unlock-err').textContent = '';
+          showView('unlock');
+          $('unlock-pwd').focus();
+          return;
+        }
+        await initPrivKey(C.unb64(ident.privStore.rawB64));
+        await enterApp();
+        openAdmin();
+        return;
+      }
+      S.ident = null;
+      S.founderUnlocked = false;
+      $('founder-pass').value = '';
+      $('founder-msg').textContent = '';
+      showView('founder');
+      $('founder-pass').focus();
+      return;
+    }
+
+    if (await DB.getKV('destroyed')) { showView('destroyed'); return; }
+    if (!ident) { showView('setup'); return; }
+    S.ident = ident;
 
     if (ident.privStore.mode === 'locked') {
       $('unlock-pwd').value = '';
@@ -177,6 +223,7 @@
       raw.fill(0);
       $('unlock-err').textContent = '';
       await enterApp();
+      if (FOUNDER_ROUTE) openAdmin();
     } catch (_) {
       $('unlock-err').textContent = '密码错误，无法解密本地私钥';
     }
@@ -222,7 +269,7 @@
     startRetryLoop();
     startStatsLoop();
     // 首次使用且未设二次密码时主动建议设置，防止设备丢失泄露
-    if (S.ident.privStore.mode !== 'locked' && !S.settings.pwdAdviceShown) {
+    if (!FOUNDER_ROUTE && S.ident.privStore.mode !== 'locked' && !S.settings.pwdAdviceShown) {
       setTimeout(() => {
         if (S.ident && S.ident.privStore.mode !== 'locked' && !S.settings.pwdAdviceShown) {
           modal('modal-pwd-advice', true);
@@ -249,6 +296,7 @@
   }
 
   function isOnline(peerId) {
+    if (isSelfId(peerId)) return true; // 自己给自己发消息无需在线探测
     return Date.now() - (S.presence.get(peerId) || 0) < PRESENCE_TTL;
   }
   function refreshPresence(peerId, ts = Date.now()) {
@@ -258,6 +306,7 @@
   }
   /** 主动探测：同一时刻只保留一个未回应探测，超时由轮询判定离线 */
   function probePeer(peerId) {
+    if (isSelfId(peerId)) return; // 给自己发消息为本机加密备忘，不经过网关
     if (!S.net || !S.net.online || !S.ident || !C.validId(peerId)) return;
     const at = S.probeAt.get(peerId);
     if (at && Date.now() - at < PROBE_TIMEOUT) return;
@@ -368,6 +417,25 @@
     S.blacklist = S.blacklist.filter(b => b.id !== id);
     await persistBlacklist();
     toast('已将 ' + id + ' 移出黑名单；需重新发起好友申请');
+  }
+
+  /** 给自己发消息：使用自己的公钥加密的「本机备忘 / 文件传输助手」，不经过网关，可随时离线读写 */
+  async function ensureSelfContact(open = false) {
+    if (!S.ident) return null;
+    let c = S.contacts.get(S.ident.id);
+    if (!c) {
+      const fp = await C.fingerprint(S.ident.pubB64);
+      c = { id: S.ident.id, pubB64: S.ident.pubB64, name: SELF_NAME, gateway: '', fp, addedAt: Date.now() };
+      await DB.putContact(c);
+      S.contacts.set(c.id, c);
+      toast('已开启「给自己发消息」：本机加密存储，不经过网关');
+    }
+    renderContacts();
+    if (open) {
+      setTab('chats');
+      openChat(S.ident.id);
+    }
+    return c;
   }
 
   // ---------- 联系人 ----------
@@ -494,7 +562,7 @@
       const top = el('div');
       top.append(el('span', 'contact-name', c.name));
       if (isOnline(c.id)) {
-        const b = el('span', 'cxk-badge on', '在线');
+        const b = el('span', 'cxk-badge on', isSelfId(c.id) ? '本机' : '在线');
         b.style.marginLeft = '6px';
         top.append(b);
       }
@@ -764,7 +832,7 @@
     $('chat-name').textContent = c ? c.name : S.activePeer;
     $('chat-sub').textContent = S.activePeer +
       (c && c.fp ? ' · 指纹 ' + c.fp.slice(0, 8) : '') +
-      (isOnline(S.activePeer) ? ' · 在线' : ' · 离线');
+      (isSelfId(S.activePeer) ? ' · 本机加密备忘' : (isOnline(S.activePeer) ? ' · 在线' : ' · 离线'));
 
     const list = S.messages.filter(m => m.peerId === S.activePeer && m.status !== 'revoking');
     for (const rec of list) {
@@ -893,6 +961,14 @@
   async function recallMessage(rec) {
     const left = RECALL_WINDOW - (Date.now() - rec.ts);
     if (left <= 0) { toast('超过 2 分钟，无法撤销；可删除本机记录'); renderMessages(); return; }
+    if (isSelfId(rec.peerId)) {
+      // 给自己的消息只存在本机：撤回即删除该条本机密文
+      await dropMessage(rec.msgId);
+      renderMessages();
+      renderContacts();
+      toast('已撤回该消息');
+      return;
+    }
     const c = S.contacts.get(rec.peerId);
     if (!c) { toast('好友公钥不存在'); return; }
     try {
@@ -922,6 +998,18 @@
     const c = S.contacts.get(peerId);
     if (!c) { toast('请先添加对方为好友'); return; }
     try {
+      // 给自己发消息：本机用自己公钥加密后直接落库，不经过网关，离线也可用（可作加密备忘/文件传输）
+      if (isSelfId(peerId)) {
+        const env = await C.sealJSON(plainObj, S.ident.pubB64);
+        const mid = C.uuid(), ts = Date.now();
+        const rec = { msgId: mid, peerId, dir: 'out', env, ts, status: 'acked' };
+        S.messages.push(rec);
+        S.plainCache.set(mid, plainObj);
+        await DB.putMessage(rec);
+        renderMessages();
+        renderContacts();
+        return;
+      }
       const env = await C.sealJSON(plainObj, c.pubB64);
       const selfEnv = await C.sealJSON(plainObj, S.ident.pubB64);
       const mid = C.uuid();
@@ -1043,9 +1131,6 @@
     $('pwd-advice-inline').textContent = locked
       ? '⚠ 二次密码不保存、不上传，丢失将无法找回，本地私钥将永久无法解密。'
       : '⚠ 建议设置二次密码，防止设备丢失导致聊天信息泄露；二次密码丢失将无法找回，请务必妥善保存。';
-    const isFounder = !!S.ident.founder || S.ident.id === FOUNDER_ID;
-    $('btn-admin').classList.toggle('hidden', !isFounder);
-    $('admin-card').classList.toggle('hidden', !isFounder);
     renderGateways();
     renderGatewayLimit();
   }
@@ -1118,7 +1203,8 @@
     if (info) info.textContent = text;
     const admin = $('admin-gw-config');
     if (admin) admin.textContent = text;
-    const isFounder = !!(S.ident && (S.ident.founder || S.ident.id === FOUNDER_ID));
+    // 启动者配置面板只在隐藏路径 /cxhappy 且口令校验通过后显示，公开界面上不出现创始人入口
+    const isFounder = FOUNDER_ROUTE && S.founderUnlocked;
     const editor = $('gw-founder-config');
     if (editor) editor.classList.toggle('hidden', !isFounder);
     if (isFounder) {
@@ -1283,15 +1369,22 @@
   }
 
   function openAdmin() {
-    if (!S.ident || (!S.ident.founder && S.ident.id !== FOUNDER_ID)) { toast('仅创世人可查看后台统计'); return; }
+    const allowed = (S.ident && isFounderIdent(S.ident)) || (FOUNDER_ROUTE && S.founderUnlocked);
+    if (!allowed) { toast('仅创世人可查看后台统计'); return; }
+    $('btn-admin-back').textContent = S.founderGuest ? '返回应用首页' : '返回应用';
     showView('admin');
+    renderGatewayLimit();
     fetchGatewayStats();
     renderAdmin();
     if (S.adminTimer) clearInterval(S.adminTimer);
     S.adminTimer = setInterval(fetchGatewayStats, 3000);
   }
+  function openFounderConsole() {
+    openAdmin();
+  }
   function closeAdmin() {
     if (S.adminTimer) { clearInterval(S.adminTimer); S.adminTimer = null; }
+    if (S.founderGuest || !S.ident) { location.href = '/'; return; }
     showView('main');
     renderMe();
   }
@@ -1508,21 +1601,30 @@
   // ---------- 事件绑定 ----------
   function bind() {
     $('btn-create-id').onclick = () => createIdentity(false);
-    $('btn-founder-entry').onclick = () => {
-      $('founder-pass').value = '';
-      $('founder-msg').textContent = '';
-      modal('modal-founder', true);
-    };
-    $('btn-founder-create').onclick = () => {
-      if ($('founder-pass').value.trim() !== FOUNDER_PASS) {
+    $('btn-founder-create').onclick = async () => {
+      const pass = $('founder-pass').value.trim();
+      if (pass !== FOUNDER_PASS) {
         $('founder-msg').textContent = '创世口令不正确';
         return;
       }
-      createIdentity(true);
+      $('founder-msg').textContent = '';
+      const ident = await DB.getKV('identity');
+      if (!ident) {
+        // 干净浏览器：生成固定创世人身份 00000000，并直接进入后台
+        await createIdentity(true);
+        return;
+      }
+      if (isFounderIdent(ident)) { await boot(); return; }
+      // 本机已有普通身份：不覆盖原身份，以只保留后台控制台的访客模式进入
+      S.founderGuest = true;
+      S.founderUnlocked = true;
+      S.ident = null;
+      const st = await DB.getKV('settings');
+      S.settings = (st && Array.isArray(st.gateways)) ? st : { gateways: defaultGateways() };
+      openFounderConsole();
     };
+    $('founder-pass').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-founder-create').click(); });
     $('btn-requests').onclick = () => { renderRequests(); modal('modal-requests', true); };
-    $('btn-admin').onclick = openAdmin;
-    $('btn-open-admin').onclick = openAdmin;
     $('btn-admin-back').onclick = closeAdmin;
     $('btn-admin-refresh').onclick = () => { fetchGatewayStats(); renderAdmin(); };
     $('btn-setup-top').onclick = setupRecommendedGateways;
@@ -1541,6 +1643,8 @@
     $('btn-back').onclick = backFromChat;
     $('btn-add-friend').onclick = () => { $('add-msg').textContent = ''; modal('modal-add', true); };
     $('btn-empty-add').onclick = () => { $('add-msg').textContent = ''; modal('modal-add', true); };
+    $('btn-self-chat').onclick = () => ensureSelfContact(true);
+    $('btn-self-chat-me').onclick = () => ensureSelfContact(true);
     $('btn-my-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
     $('btn-show-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
     document.querySelectorAll('.modal-close').forEach(b => {
@@ -1565,7 +1669,14 @@
       const id = $('add-id-input').value.trim().toLowerCase();
       const name = $('add-id-name').value.trim();
       if (!C.validId(id)) { $('add-msg').textContent = 'ID 必须为 10 位小写字母或数字'; return; }
-      if (id === S.ident.id) { $('add-msg').textContent = '不能添加自己'; return; }
+      if (isSelfId(id)) {
+        // 输入自己的 ID：直接开启「给自己发消息」会话，无需好友申请
+        $('add-msg').textContent = '';
+        $('add-id-input').value = '';
+        modal('modal-add', false);
+        await ensureSelfContact(true);
+        return;
+      }
       if (!S.net || !S.net.online) {
         $('add-msg').textContent = S.settings.gateways.length
           ? '网关均未在线，无法发送密钥握手请求'
@@ -1619,6 +1730,7 @@
       $('ci-name').textContent = c.name;
       $('ci-fp').textContent = c.fp;
       $('ci-gw').textContent = c.gateway || '未记录';
+      $('btn-ci-block').classList.toggle('hidden', isSelfId(c.id));
       modal('modal-contact', true);
     };
     $('btn-ci-rename').onclick = async () => {
