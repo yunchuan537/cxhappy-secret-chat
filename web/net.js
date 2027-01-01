@@ -85,6 +85,8 @@ window.CXKNet = class CXKNet {
         ok: !!(c && c.ok),
         gw: c ? (c.gw || '') : '',
         latency: c && c.latency ? c.latency : 0,
+        maxFileMB: c ? (c.maxFileMB || 0) : 0,
+        limitReason: c ? (c.limitReason || '') : '',
         active: u === this.activeUrl
       };
     });
@@ -95,7 +97,7 @@ window.CXKNet = class CXKNet {
     if (this.stopped || !this.gateways.includes(url)) return;
     let ws;
     try { ws = new WebSocket(url); } catch (_) { this._retry(url); return; }
-    const entry = { ws, ok: false, gw: '', latency: 0, closedByUser: false };
+    const entry = { ws, ok: false, gw: '', latency: 0, maxFileMB: 0, limitReason: '', closedByUser: false };
     this.conns.set(url, entry);
     this.helloAt.set(url, Date.now());
 
@@ -111,6 +113,8 @@ window.CXKNet = class CXKNet {
       if (p.t === 'WELCOME') {
         entry.ok = true;
         entry.gw = p.gw || '';
+        entry.maxFileMB = Number(p.maxFileMB) > 0 ? Number(p.maxFileMB) : 0;
+        entry.limitReason = p.limitReason || '';
         entry.latency = Math.max(1, Date.now() - (this.helloAt.get(url) || Date.now()));
         this._pickActive();
         this._notify();

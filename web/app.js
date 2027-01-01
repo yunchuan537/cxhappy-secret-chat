@@ -2312,8 +2312,16 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.2.4';
+  const WEB_VERSION = 'v1.2.5';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.2.5', date: '2027-01-02', note: '网关表格化管理 · 黑名单下移',
+      items: [
+        '「我的」页面网关配置改为占满三列的表格：优先级、别名、地址、限制、状态、操作一目了然',
+        '表格内直接修改别名与网关地址（改地址自动重连并保留别名与优先级）；限制列只读，自动取自网关广播，不可手动修改',
+        '保留 ↑↓ 调整优先级、× 移除且至少留一个网关；黑名单卡片移至页面下方'
+      ]
+    },
     {
       version: 'v1.2.4', date: '2027-01-02', note: '群聊改名 · 网关别名与优先级',
       items: [
@@ -2420,50 +2428,100 @@
       return { url: u, ok: !!(c && c.ok), gw: c ? (c.gw || '') : '', latency: c ? (c.latency || 0) : 0, active: !!(S.net && S.net.activeUrl === u) };
     }));
   }
+
+  /** 网关表格：别名/地址可直接编辑；「限制」只读，自动取自网关广播 */
   function renderGateways() {
     const box = $('gateway-list');
     const sum = $('gw-summary');
     if (!box || !S.settings) return;
-    box.innerHTML = '';
+    const focus = document.activeElement;
+    const keep = focus && focus.dataset && focus.dataset.field
+      ? { field: focus.dataset.field, url: focus.dataset.url, pos: focus.selectionStart }
+      : null;
     const list = S.settings.gateways.map(url => {
       const c = S.net ? S.net.conns.get(url) : null;
       return {
         url, ok: !!(c && c.ok),
         gw: c && c.gw ? c.gw : '',
         latency: c && c.latency ? c.latency : 0,
+        maxFileMB: c && c.ok ? (Number(c.maxFileMB) || 0) : 0,
+        limitReason: c ? (c.limitReason || '') : '',
         active: !!(S.net && c && c.ok && S.net.activeUrl === url)
       };
     });
+    const table = document.createElement('table');
+    table.className = 'gw-table';
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    for (const h of ['优先级', '别名', '网关地址', '限制（自动获取）', '状态', '操作']) {
+      const th = document.createElement('th');
+      th.textContent = h;
+      hr.append(th);
+    }
+    thead.append(hr);
+    const tbody = document.createElement('tbody');
+
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
-      const row = el('div', 'gateway-item' + (item.ok ? '' : ' offline'));
-      row.append(el('span', 'gw-order', String(i + 1)));
-      if (item.active) row.append(el('span', 'gw-primary', '主用'));
       const alias = gwAlias(item.url);
-      if (alias) row.append(el('span', 'gw-alias', alias));
-      row.append(el('span', 'gurl', item.url));
-      if (item.gw) row.append(el('span', 'gw-tag', item.gw));
-      row.append(el('span', 'gw-latency', item.ok ? item.latency + ' ms' : '--'));
-      row.append(el('span', 'cxk-badge ' + (item.ok ? 'on' : 'off'), item.ok ? '在线' : '离线'));
+      const row = el('tr', 'gateway-item' + (item.ok ? '' : ' offline'));
+      row.dataset.url = item.url;
 
+      const cOrder = document.createElement('td');
+      cOrder.className = 'gw-order-cell';
+      cOrder.append(el('span', 'gw-order', String(i + 1)));
+      if (item.active) cOrder.append(el('span', 'gw-primary', '主用'));
+      row.append(cOrder);
+
+      const cAlias = document.createElement('td');
+      const inAlias = el('input', 'cxk-input gw-cell-input gw-alias-input');
+      inAlias.type = 'text'; inAlias.maxLength = 20; inAlias.placeholder = '别名';
+      inAlias.value = alias;
+      inAlias.dataset.field = 'alias';
+      inAlias.dataset.url = item.url;
+      inAlias.title = '修改网关别名（留空清除）';
+      inAlias.onchange = () => saveGatewayAlias(item.url, inAlias.value);
+      inAlias.onkeydown = e => { if (e.key === 'Enter') inAlias.blur(); };
+      cAlias.append(inAlias);
+      row.append(cAlias);
+
+      const cUrl = document.createElement('td');
+      const inUrl = el('input', 'cxk-input cxk-mono gw-cell-input gw-url-input');
+      inUrl.type = 'text'; inUrl.placeholder = 'ws://183.129.231.254:38602';
+      inUrl.value = item.url;
+      inUrl.dataset.field = 'url';
+      inUrl.dataset.url = item.url;
+      inUrl.title = '修改网关地址（保存后自动重连）';
+      inUrl.onchange = () => saveGatewayUrl(item.url, inUrl.value);
+      inUrl.onkeydown = e => { if (e.key === 'Enter') inUrl.blur(); };
+      cUrl.append(inUrl);
+      row.append(cUrl);
+
+      const cLimit = document.createElement('td');
+      const limitText = item.maxFileMB ? `≤${item.maxFileMB} MB` : '--';
+      const limit = el('span', 'gw-limit-cell', limitText);
+      limit.title = '限制由网关自动下发，不可手动修改' +
+        (item.limitReason ? '；' + item.limitReason : '');
+      cLimit.append(limit);
+      row.append(cLimit);
+
+      const cStatus = document.createElement('td');
+      cStatus.className = 'gw-status-cell';
+      cStatus.append(el('span', 'cxk-badge ' + (item.ok ? 'on' : 'off'), item.ok ? '在线' : '离线'));
+      if (item.ok && item.latency) cStatus.append(el('span', 'gw-latency', item.latency + ' ms'));
+      if (item.gw) cStatus.append(el('span', 'gw-tag', ' ' + item.gw));
+      row.append(cStatus);
+
+      const cActs = document.createElement('td');
+      cActs.className = 'gw-acts';
       const up = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '↑');
-      up.title = '提高优先级（越靠前越优先）';
+      up.title = '上移（提高优先级）';
       up.disabled = i === 0;
       up.onclick = () => moveGateway(i, -1);
       const down = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '↓');
-      down.title = '降低优先级';
+      down.title = '下移（降低优先级）';
       down.disabled = i === list.length - 1;
       down.onclick = () => moveGateway(i, 1);
-      const edit = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '别名');
-      edit.title = '修改网关别名';
-      edit.onclick = async () => {
-        const a = await uiPrompt('设置网关别名（留空则取消别名）', gwAlias(item.url), { title: '网关别名', okText: '保存' });
-        if (a === null) return;
-        S.settings.gwAliases[item.url] = a.trim();
-        await DB.setKV('settings', S.settings);
-        refreshGatewayStatus();
-        toast(a.trim() ? '已设置别名「' + a.trim() + '」' : '已取消该网关别名');
-      };
       const del = el('button', 'cxk-btn cxk-btn-ghost cxk-btn-sm gw-act', '×');
       del.title = list.length <= 1 ? '至少保留一个网关，不能全部删除' : '移除此网关';
       del.onclick = async () => {
@@ -2474,8 +2532,17 @@
         refreshGatewayStatus();
         toast('已移除网关' + (alias ? '「' + alias + '」' : ''));
       };
-      row.append(up, down, edit, del);
-      box.append(row);
+      cActs.append(up, down, del);
+      row.append(cActs);
+      tbody.append(row);
+    }
+    table.append(thead, tbody);
+    box.innerHTML = '';
+    box.append(table);
+
+    if (keep) {
+      const next = box.querySelector(`input[data-field="${keep.field}"][data-url="${CSS.escape(keep.url)}"]`);
+      if (next) { next.focus(); try { next.setSelectionRange(keep.pos, keep.pos); } catch (_) {} }
     }
     const ok = list.filter(x => x.ok);
     const off = list.filter(x => !x.ok);
@@ -2491,6 +2558,39 @@
       sum.textContent = `按优先级（列表顺序）选用可用网关：${gwAlias(active.url) ? '「' + gwAlias(active.url) + '」' : ''}${active.url}${active.gw ? '（' + active.gw + '）' : ''} · ${active.latency} ms` +
         (off.length ? `；不在线网关：${off.map(x => (gwAlias(x.url) ? gwAlias(x.url) + ' ' : '') + x.url).join('、')}` : '；全部网关在线');
     }
+  }
+
+  /** 行内修改网关别名 */
+  async function saveGatewayAlias(url, value) {
+    const a = value.trim().slice(0, 20);
+    if (a === (S.settings.gwAliases[url] || '')) return;
+    S.settings.gwAliases[url] = a;
+    await DB.setKV('settings', S.settings);
+    refreshGatewayStatus();
+    toast(a ? '已更新别名「' + a + '」' : '已清除别名');
+  }
+
+  /** 行内修改网关地址：保留优先级与别名，保存后立即重连 */
+  async function saveGatewayUrl(oldUrl, value) {
+    const u = value.trim();
+    if (u === oldUrl) return;
+    if (!/^wss?:\/\/[^\s:]+(:\d+)?\/?$/i.test(u)) {
+      toast('请输入合法的 ws:// 或 wss:// 网关地址');
+      renderGateways();
+      return;
+    }
+    if (S.settings.gateways.includes(u)) { toast('该网关地址已存在'); renderGateways(); return; }
+    const idx = S.settings.gateways.indexOf(oldUrl);
+    if (idx < 0) return;
+    S.settings.gateways[idx] = u;
+    if (S.settings.gwAliases[oldUrl]) {
+      S.settings.gwAliases[u] = S.settings.gwAliases[oldUrl];
+      delete S.settings.gwAliases[oldUrl];
+    }
+    await DB.setKV('settings', S.settings);
+    if (S.net) { S.net.activeUrl = ''; S.net.setGateways(S.settings.gateways); }
+    refreshGatewayStatus();
+    toast('网关地址已修改，正在重新连接');
   }
 
   /** 调整网关优先级（列表越靠前越优先），调整后立即按新顺序重选主用 */

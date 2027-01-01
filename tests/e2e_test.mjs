@@ -677,6 +677,46 @@ async function main() {
     (await I.evaluate('document.getElementById("net-warning").classList.contains("hidden")')) &&
     (await I.evaluate('document.getElementById("badge-net").textContent')).includes('主用'));
 
+  // 我的页网关表格管理：别名/地址可编辑、限制只读自动获取、上移下移删除
+  const tblView = await I.evaluate(`({
+    headers: [...document.querySelectorAll("#gateway-list .gw-table th")].map(x => x.textContent),
+    rows: [...document.querySelectorAll("#gateway-list .gw-table tbody tr")].map(r => ({
+      alias: r.querySelector(".gw-alias-input")?.value,
+      url: r.querySelector(".gw-url-input")?.value,
+      limit: r.querySelector(".gw-limit-cell")?.textContent,
+      limitEditable: !!r.querySelector(".gw-limit-cell input"),
+      acts: [...r.querySelectorAll(".gw-act")].map(b => b.textContent)
+    })),
+    span3: document.getElementById("gateway-card").classList.contains("span-3"),
+    blacklistAfterDanger: document.getElementById("blacklist-card").compareDocumentPosition(document.querySelector(".danger-card")) & Node.DOCUMENT_POSITION_PRECEDING
+  })`);
+  check('网关占三列表格展示别名/地址/只读限制与操作按钮',
+    tblView.span3 && !!tblView.blacklistAfterDanger &&
+    ['优先级', '别名', '网关地址', '限制（自动获取）', '状态', '操作'].every(h => tblView.headers.includes(h)) &&
+    tblView.rows.length === 3 && tblView.rows.every(r => !r.limitEditable && r.acts.join('') === '↑↓×') &&
+    tblView.rows.some(r => /^≤\d+ MB$/.test(r.limit)),
+    `${tblView.headers.join('/')} | ${tblView.rows.map(r => r.limit).join(', ')}`);
+
+  await I.evaluate(`(() => {
+    const inp = document.querySelector("#gateway-list .gw-alias-input");
+    inp.value = "表格测试"; inp.dispatchEvent(new Event("change"));
+  })()`);
+  await waitUntil(I, 'document.querySelector("#gateway-list .gw-alias-input").value === "表格测试"', 'alias edit', 40);
+  const beforeMove = await I.evaluate('document.querySelector("#gateway-list .gw-url-input").value');
+  await I.evaluate('document.querySelectorAll("#gateway-list .gateway-item")[1].querySelectorAll(".gw-act")[0].click()');
+  await sleep(150);
+  const afterMove = await I.evaluate('document.querySelector("#gateway-list .gw-url-input").value');
+  await I.evaluate('document.querySelectorAll("#gateway-list .gateway-item")[0].querySelectorAll(".gw-act")[1].click()');
+  await sleep(150);
+  await I.evaluate(`(() => {
+    const inp = document.querySelector("#gateway-list .gw-alias-input");
+    inp.value = ""; inp.dispatchEvent(new Event("change"));
+  })()`);
+  check('表格内修改别名与上移下移调整优先级生效',
+    afterMove !== beforeMove &&
+    (await I.evaluate('document.querySelector("#gateway-list .gw-url-input").value')) === beforeMove,
+    `${beforeMove} → ${afterMove} → 已复位`);
+
   // 创世者隐藏入口 /cxhappy 与后台统计
   mark('创世者后台 K');
   const CDP11 = 19234;

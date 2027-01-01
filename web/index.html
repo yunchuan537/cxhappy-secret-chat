@@ -219,7 +219,7 @@
             <p id="pwd-msg" class="form-err"></p>
           </div>
 
-          <div id="gateway-card" class="cxk-card">
+          <div id="gateway-card" class="cxk-card span-3">
             <div class="cxk-card-title">转发网关配置</div>
             <p class="muted">网关仅负责底层密文转发，不存储任何数据；多个网关自动选用可用网关，互联即可跨网关通信。</p>
             <div id="gw-summary" class="gw-summary"></div>
@@ -243,6 +243,12 @@
             </div>
           </div>
 
+          <div class="cxk-card danger-card">
+            <div class="cxk-card-title">一键销毁本地私钥</div>
+            <p class="muted">销毁后本地私钥、全部密文消息与联系人将被永久抹除，<b>该账号永久无法再使用且不可恢复</b>。</p>
+            <button id="btn-destroy" class="cxk-btn cxk-btn-danger">销毁本地私钥</button>
+          </div>
+
           <div id="blacklist-card" class="cxk-card">
             <div class="cxk-card-title">黑名单 · 防骚扰</div>
             <p class="muted">拉黑后对方所有消息、好友申请与在线探测将被本机直接忽略，并清除其聊天记录与好友关系；解除后需对方重新发起申请。</p>
@@ -251,12 +257,6 @@
               <button id="btn-block-id" class="cxk-btn cxk-btn-sm">加入黑名单</button>
             </div>
             <div id="blacklist-list" class="blacklist-list"></div>
-          </div>
-
-          <div class="cxk-card danger-card">
-            <div class="cxk-card-title">一键销毁本地私钥</div>
-            <p class="muted">销毁后本地私钥、全部密文消息与联系人将被永久抹除，<b>该账号永久无法再使用且不可恢复</b>。</p>
-            <button id="btn-destroy" class="cxk-btn cxk-btn-danger">销毁本地私钥</button>
           </div>
         </div>
       </div>

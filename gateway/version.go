@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.2.4"
+	appVersion  = "v1.2.5"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,16 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.2.5",
+		Date:    "2027-01-02",
+		Note:    "网关表格化管理 · 黑名单下移",
+		Items: []string{
+			"「我的」页面网关配置改为占满三列的表格：优先级、别名、地址、限制、状态、操作一目了然",
+			"表格内直接修改别名与网关地址（改地址自动重连并保留别名与优先级）；限制列只读，自动取自网关广播，不可手动修改",
+			"保留 ↑↓ 调整优先级、× 移除且至少留一个网关；黑名单卡片移至页面下方",
+		},
+	},
 	{
 		Version: "v1.2.4",
 		Date:    "2027-01-02",

@@ -519,3 +519,41 @@
 .gateway-item .gw-act { flex-shrink: 0; padding: 3px 7px; min-width: 26px; }
 .gateway-item .gw-act:disabled { opacity: .35; cursor: default; }
 #modal-group .group-hero #btn-gi-rename { margin-top: 8px; }
+
+/* 我的页面：通栏卡片 + 网关表格管理 */
+.me-grid .cxk-card.span-3 { grid-column: 1 / -1; }
+#gateway-list.gateway-list { display: block; overflow-x: auto; margin: 10px 0; }
+.gw-table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 12px; }
+.gw-table th {
+  text-align: left; padding: 8px 8px; font-size: 11px; font-weight: 700;
+  color: var(--cxk-text-muted); border-bottom: 1px solid var(--cxk-line-strong);
+  white-space: nowrap;
+}
+.gw-table td {
+  padding: 6px 8px; border-bottom: 1px dashed var(--cxk-line);
+  vertical-align: middle;
+}
+.gw-table tr.gateway-item:last-child td { border-bottom: 0; }
+.gw-table tr.gateway-item.offline { opacity: .7; }
+.gw-table .gw-cell-input {
+  width: 100%; min-width: 0; padding: 5px 8px; font-size: 12px;
+  background: var(--cxk-ink-0); border: 1px solid var(--cxk-line);
+  border-radius: 6px; color: var(--cxk-text);
+}
+.gw-table .gw-cell-input:focus {
+  outline: none; border-color: var(--cxk-imperial);
+  box-shadow: 0 0 0 2px rgba(255, 208, 0, .16);
+}
+.gw-table .gw-alias-input { font-weight: 700; color: var(--cxk-imperial); }
+.gw-table .gw-limit-cell {
+  white-space: nowrap; font-family: var(--cxk-font-mono); font-size: 11px;
+  color: var(--cxk-text-sub); background: rgba(255, 255, 255, .03);
+  border-radius: 6px; text-align: center; user-select: none; cursor: default;
+}
+.gw-table .gw-order-cell { white-space: nowrap; }
+.gw-table .gw-order-cell .gw-primary { display: inline-block; margin-left: 4px; }
+.gw-table .gw-status-cell { white-space: nowrap; }
+.gw-table .gw-status-cell .gw-latency { display: inline-block; margin-left: 5px; font-size: 10px; color: var(--cxk-text-muted); font-family: var(--cxk-font-mono); }
+.gw-table .gw-acts { white-space: nowrap; }
+.gw-table .gw-acts .gw-act { margin-right: 4px; }
+.gw-table .gw-acts .gw-act:last-child { margin-right: 0; color: var(--cxk-danger); }
