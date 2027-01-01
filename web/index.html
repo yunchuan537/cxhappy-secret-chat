@@ -135,14 +135,14 @@
         <h2>无明文，不留存</h2>
         <p>选择左侧好友开始加密对话，或扫码添加新好友</p>
         <div class="empty-id">我的 ID：<b id="empty-my-id" class="cxk-mono"></b> <button id="empty-copy-id" class="cxk-btn cxk-btn-sm">复制</button></div>
-        <div class="empty-tips">
-          <span>🔒 内容用对方公钥加密</span>
-          <span>🗝 私钥只在本机</span>
-          <span>🌐 网关仅转发不存储</span>
+        <div class="empty-actions">
+          <button id="btn-empty-add" class="cxk-btn cxk-btn-primary cxk-btn-block"><span class="eb-ico">🔍</span>扫码 / 输入 ID 加好友</button>
+          <button id="btn-empty-group" class="cxk-btn cxk-btn-block empty-btn-2nd"><span class="eb-ico">👥</span>创建加密群聊 · 群密钥轮换</button>
+          <button id="btn-self-chat" class="cxk-btn cxk-btn-block empty-btn-2nd"><span class="eb-ico">📝</span>给自己发消息 · 本机加密备忘</button>
         </div>
-        <button id="btn-empty-add" class="cxk-btn cxk-btn-primary">扫码 / 输入 ID 加好友</button>
-        <button id="btn-empty-group" class="cxk-btn cxk-btn-ghost">创建加密群聊 · 群密钥轮换</button>
-        <button id="btn-self-chat" class="cxk-btn cxk-btn-ghost">给自己发消息 · 本机加密备忘</button>
+        <div class="empty-tips" aria-hidden="true">
+          <span>🔒 内容用对方公钥加密</span><span>🗝 私钥只在本机</span><span>🌐 网关仅转发不存储</span>
+        </div>
       </div>
 
       <!-- 对话 -->
