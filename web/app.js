@@ -2565,6 +2565,12 @@
     $('btn-self-chat-me').onclick = () => ensureSelfContact(true);
     $('btn-my-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
     $('btn-show-qr').onclick = () => { renderMyQR(); modal('modal-qr', true); };
+    $('btn-help').onclick = () => modal('modal-help', true);
+    $('btn-help-copy').onclick = async () => {
+      const mail = '904053220@qq.com';
+      try { await navigator.clipboard.writeText(mail); toast('已复制：' + mail); }
+      catch (e) { toast('复制失败，请手动记录：' + mail); }
+    };
     document.querySelectorAll('.modal-close').forEach(b => {
       b.onclick = () => { stopScan(); modal(b.closest('.cxk-modal-mask').id, false); };
     });

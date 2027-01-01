@@ -156,6 +156,7 @@ func main() {
 	selfURL := envOr("PUBLIC_URL", fmt.Sprintf("ws://%s:%d", pubHost, port))
 
 	h := newHub(name, selfURL, peerURLs, maxMB, reason, debug)
+	h.loadStats()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")

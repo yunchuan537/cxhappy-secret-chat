@@ -21,3 +21,4 @@ Thumbs.db
 .vscode/
 *.miora
 *.exe~
+gw-stats.json

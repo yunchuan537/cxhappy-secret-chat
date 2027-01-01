@@ -15,6 +15,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -197,6 +199,12 @@ type hub struct {
 	peerForward  atomic.Int64
 	keyReq       atomic.Int64
 	msgForward   atomic.Int64
+
+	// 累计转发计数持久化：只保存聚合计数（历史转发消息总数），
+	// 不含用户 ID、不含消息内容、不含在线状态，用于重启后继续累计。
+	statsPath    string
+	savedForward int64
+	statsMu      sync.Mutex
 
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -815,10 +823,60 @@ func (h *hub) statsLoop() {
 	for {
 		select {
 		case <-h.stop:
+			h.saveStats()
 			return
 		case <-t.C:
 			h.broadcastStats()
+			h.saveStats()
 		}
+	}
+}
+
+// ---------- 累计转发计数持久化 ----------
+// 设计边界：只落盘一个聚合计数（历史转发消息总数）到网关目录的 gw-stats.json，
+// 不落用户 ID、不落消息内容、不落路由表与在线状态；消息本体依旧是纯内存、零存储。
+
+func exeDir() string {
+	p, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(p)
+}
+
+func (h *hub) loadStats() {
+	dir := exeDir()
+	if dir == "" {
+		dir = "."
+	}
+	h.statsPath = filepath.Join(dir, "gw-stats.json")
+	b, err := os.ReadFile(h.statsPath)
+	if err != nil {
+		return
+	}
+	var sf struct {
+		MsgForwardTotal int64 `json:"msgForwardTotal"`
+	}
+	if json.Unmarshal(b, &sf) == nil && sf.MsgForwardTotal > 0 {
+		h.msgForward.Add(sf.MsgForwardTotal)
+		h.savedForward = sf.MsgForwardTotal
+		h.logf("已加载累计转发计数 %d（%s）", sf.MsgForwardTotal, h.statsPath)
+	}
+}
+
+func (h *hub) saveStats() {
+	cur := h.msgForward.Load()
+	h.statsMu.Lock()
+	defer h.statsMu.Unlock()
+	if h.statsPath == "" || cur == h.savedForward {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{
+		"msgForwardTotal": cur,
+		"updatedAt":       time.Now().Format(time.RFC3339),
+	})
+	if os.WriteFile(h.statsPath, b, 0o644) == nil {
+		h.savedForward = cur
 	}
 }
 
