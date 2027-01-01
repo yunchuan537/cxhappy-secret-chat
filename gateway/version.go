@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.2.0"
+	appVersion  = "v1.2.1"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,15 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.2.1",
+		Date:    "2027-01-01",
+		Note:    "界面统一 · 自定义消息框",
+		Items: []string{
+			"取消浏览器原生 confirm/prompt 弹框，全部改为品牌风格自定义消息框：统一标题、正文、确认/取消按钮，危险操作红色实底警示",
+			"消息框支持回车确认、Esc 取消、点击遮罩取消；修改备注改为自定义输入框",
+		},
+	},
 	{
 		Version: "v1.2.0",
 		Date:    "2027-01-01",

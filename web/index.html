@@ -543,6 +543,19 @@
   </div>
 </div>
 
+<!-- ============ 弹层：自定义消息框（替代浏览器原生 confirm/prompt） ============ -->
+<div id="modal-dialog" class="cxk-modal-mask hidden">
+  <div class="cxk-modal dialog-modal">
+    <h3 id="dlg-title">确认</h3>
+    <p id="dlg-text" class="dialog-text"></p>
+    <input id="dlg-input" class="cxk-input hidden" autocomplete="off" maxlength="40">
+    <div class="btn-row dialog-btns">
+      <button id="dlg-cancel" class="cxk-btn cxk-btn-ghost">取消</button>
+      <button id="dlg-ok" class="cxk-btn cxk-btn-primary">确定</button>
+    </div>
+  </div>
+</div>
+
 <script src="vendor/qrcode.js"></script>
 <script src="vendor/jsQR.js"></script>
 <script src="crypto-fallback.js"></script>

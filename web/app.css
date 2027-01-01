@@ -467,3 +467,13 @@
 .help-changelog .cl-item { padding: 6px 8px; border-left: 3px solid var(--cxk-yellow, #FFD000); background: rgba(0,0,0,.04); border-radius: 0 6px 6px 0; margin-bottom: 8px; }
 .help-changelog .cl-date { opacity: .65; font-size: 12px; }
 .help-changelog ul { margin: 4px 0 0; padding-left: 18px; opacity: .85; }
+
+/* 自定义消息框（替代浏览器原生 confirm/prompt，统一品牌风格） */
+#modal-dialog { z-index: 130; }
+.dialog-modal { width: min(400px, 100%); }
+.dialog-text { margin: 0 0 6px; line-height: 1.75; word-break: break-word; opacity: .92; }
+.dialog-modal.danger h3 { color: var(--cxk-danger); }
+.dialog-modal.danger #dlg-ok { background: var(--cxk-danger); border-color: var(--cxk-danger); }
+.dialog-btns { justify-content: flex-end; margin-top: 14px; }
+.dialog-btns .cxk-btn { min-width: 88px; }
+#dlg-input { margin-top: 8px; }

@@ -158,6 +158,48 @@
     }
   }
   function modal(id, open) { $(id).classList.toggle('hidden', !open); }
+
+  // ---------- 自定义消息框（替代浏览器原生 confirm/prompt，统一品牌风格） ----------
+  // uiConfirm(text, opts) -> Promise<boolean>；uiPrompt(text, default) -> Promise<string|null>
+  // opts: { title, danger（红色危险样式）, okText, cancelText }
+  let dlgResolve = null;
+  function showDialog({ title = '确认', text = '', danger = false, okText = '确定', cancelText = '取消', input = null }) {
+    return new Promise(resolve => {
+      dlgResolve = resolve;
+      $('dlg-title').textContent = title;
+      $('dlg-text').textContent = text;
+      $('dlg-text').classList.toggle('hidden', !text);
+      const inp = $('dlg-input');
+      inp.classList.toggle('hidden', input === null);
+      if (input !== null) inp.value = input;
+      document.querySelector('#modal-dialog .cxk-modal').classList.toggle('danger', !!danger);
+      $('dlg-ok').textContent = okText;
+      $('dlg-cancel').textContent = cancelText;
+      $('dlg-cancel').classList.toggle('hidden', !cancelText);
+      modal('modal-dialog', true);
+      if (input !== null) { inp.focus(); inp.select(); }
+      else $('dlg-ok').focus();
+    });
+  }
+  function settleDialog(value) {
+    if (!dlgResolve) return;
+    const r = dlgResolve; dlgResolve = null;
+    modal('modal-dialog', false);
+    r(value);
+  }
+  function uiConfirm(text, opts = {}) { return showDialog({ text, ...opts }); }
+  function uiPrompt(text, defaultValue = '', opts = {}) { return showDialog({ input: defaultValue, ...opts }); }
+  function bindDialog() {
+    $('dlg-ok').onclick = () => {
+      const inp = $('dlg-input');
+      settleDialog(inp.classList.contains('hidden') ? true : inp.value);
+    };
+    $('dlg-cancel').onclick = () => settleDialog(null);
+    $('dlg-input').onkeydown = e => { if (e.key === 'Enter') $('dlg-ok').click(); };
+    document.addEventListener('keydown', e => { if (dlgResolve && e.key === 'Escape') settleDialog(null); });
+    $('modal-dialog').addEventListener('click', e => { if (e.target === $('modal-dialog')) settleDialog(null); });
+  }
+
   function el(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -2117,7 +2159,7 @@
       };
       b.oncontextmenu = async e => {
         e.preventDefault();
-        if (!confirm('从本机删除这个自定义表情？（不影响已发送的消息）')) return;
+        if (!(await uiConfirm('从本机删除这个自定义表情？（不影响已发送的消息）', { title: '删除表情', danger: true, okText: '删除' }))) return;
         S.stickers = S.stickers.filter(x => x !== s);
         await DB.setKV('stickers', S.stickers);
         renderStickers();
@@ -2180,8 +2222,15 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.2.0';
+  const WEB_VERSION = 'v1.2.1';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.2.1', date: '2027-01-01', note: '界面统一 · 自定义消息框',
+      items: [
+        '取消浏览器原生 confirm/prompt 弹框，全部改为品牌风格自定义消息框：统一标题、正文、确认/取消按钮，危险操作红色实底警示',
+        '消息框支持回车确认、Esc 取消、点击遮罩取消；修改备注改为自定义输入框'
+      ]
+    },
     {
       version: 'v1.2.0', date: '2027-01-01', note: '会话销毁 · 群聊退出与解散',
       items: [
@@ -2737,6 +2786,7 @@
 
   // ---------- 事件绑定 ----------
   function bind() {
+    bindDialog();
     $('btn-create-id').onclick = () => createIdentity(false);
     $('btn-founder-create').onclick = async () => {
       const pass = $('founder-pass').value.trim();
@@ -2948,7 +2998,7 @@
     $('btn-ci-rename').onclick = async () => {
       const c = S.detailContact;
       if (!c) return;
-      const name = prompt('修改好友备注', c.name);
+      const name = await uiPrompt('修改好友备注', c.name, { title: '修改备注', okText: '保存' });
       if (name && name.trim()) {
         c.name = name.trim();
         await DB.putContact(c);
@@ -2965,7 +3015,7 @@
     $('btn-ci-del').onclick = async () => {
       const c = S.detailContact;
       if (!c) return;
-      if (!confirm('删除好友 ' + c.name + ' 及本地加密聊天记录？')) return;
+      if (!(await uiConfirm('删除好友 ' + c.name + ' 及本地加密聊天记录？', { title: '删除好友', danger: true, okText: '删除' }))) return;
       await DB.delContact(c.id);
       S.contacts.delete(c.id);
       S.messages = S.messages.filter(m => m.peerId !== c.id);
@@ -2981,7 +3031,7 @@
     $('btn-ci-destroy').onclick = async () => {
       const c = S.detailContact;
       if (!c) return;
-      if (!confirm(`销毁与 ${c.name} 的会话？将删除全部本地加密聊天记录（好友关系保留），此操作不可恢复。`)) return;
+      if (!(await uiConfirm(`销毁与 ${c.name} 的会话？将删除全部本地加密聊天记录（好友关系保留），此操作不可恢复。`, { title: '销毁会话', danger: true, okText: '销毁' }))) return;
       const msgs = S.messages.filter(m => m.peerId === c.id);
       for (const m of msgs) {
         S.plainCache.delete(m.msgId);
@@ -3000,11 +3050,11 @@
       if (!g || !S.groups.has(g.gid)) return;
       const isOwner = g.owner === S.ident.id;
       if (isOwner) {
-        if (!confirm(`解散群聊「${g.name}」？解散通知将送达全部成员并各自销毁本群记录，此操作不可恢复。`)) return;
+        if (!(await uiConfirm(`解散群聊「${g.name}」？解散通知将送达全部成员并各自销毁本群记录，此操作不可恢复。`, { title: '解散群聊', danger: true, okText: '解散' }))) return;
         modal('modal-group', false);
         await dissolveGroup(g.gid);
       } else {
-        if (!confirm(`退出群聊「${g.name}」？将销毁本群全部聊天记录并通知群主轮换群密钥，此操作不可恢复。`)) return;
+        if (!(await uiConfirm(`退出群聊「${g.name}」？将销毁本群全部聊天记录并通知群主轮换群密钥，此操作不可恢复。`, { title: '退出群聊', danger: true, okText: '退出' }))) return;
         modal('modal-group', false);
         await leaveGroup(g.gid);
       }
