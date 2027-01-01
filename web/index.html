@@ -68,10 +68,19 @@
     <h1 class="setup-title">创世者后台</h1>
     <p class="setup-tagline">创想.密聊 · 仅创世者可访问</p>
     <div class="cxk-card">
-      <label class="field-label">创世口令</label>
-      <input id="founder-pass" class="cxk-input" type="password" placeholder="请输入创世口令">
+      <label class="field-label">后台密码</label>
+      <input id="founder-pass" class="cxk-input" type="password" placeholder="请输入后台密码">
       <p id="founder-msg" class="form-err"></p>
       <button id="btn-founder-create" class="cxk-btn cxk-btn-primary cxk-btn-block">进入后台</button>
+      <div id="founder-first-change" class="hidden">
+        <p class="warn-box">首次进入后台必须修改密码：至少 8 位，且同时包含大写字母、小写字母、数字和特殊字符（如 <span class="cxk-mono">Cxk@2027Secure</span>）。</p>
+        <label class="field-label">设置新后台密码</label>
+        <input id="founder-new-pass" class="cxk-input" type="password" placeholder="新密码（≥8 位，大小写+数字+特殊字符）">
+        <label class="field-label">确认新后台密码</label>
+        <input id="founder-new-pass2" class="cxk-input" type="password" placeholder="再次输入新密码">
+        <p id="founder-change-msg" class="form-err"></p>
+        <button id="btn-founder-set-pass" class="cxk-btn cxk-btn-primary cxk-btn-block">设置新密码并进入后台</button>
+      </div>
     </div>
   </div>
 </section>
@@ -308,7 +317,8 @@
           <label class="field-label">限制原因说明（向发送方展示）</label>
           <textarea id="gw-reason" class="cxk-textarea" rows="3"></textarea>
           <button id="btn-save-gw-config" class="cxk-btn cxk-btn-primary cxk-btn-sm">保存到网关并同步互联网关</button>
-          <p class="muted small">此配置保存在运行中的网关内存，重启网关可恢复为启动环境变量设定；创世口令以加盐 PBKDF2 哈希形式保存在代码中（可用 ADMIN_PASS 环境变量覆盖）。</p>
+          <button id="btn-change-admin-pass" class="cxk-btn cxk-btn-sm">修改后台密码</button>
+          <p class="muted small">此配置与后台密码均保存在运行中的网关内存，重启网关可恢复为启动环境变量设定；默认后台口令首次进入强制修改，也可点「修改后台密码」随时更换（≥8 位，大小写+数字+特殊字符，以加盐 PBKDF2 哈希保存）。</p>
         </div>
       </div>
       <p class="muted small">统计仅含计数与用户 ID 摘要；网关仍零落盘、不存储任何消息内容。</p>
@@ -487,12 +497,32 @@
 <div id="modal-gw-pass" class="cxk-modal-mask hidden">
   <div class="cxk-modal">
     <h3>创世者网关配置</h3>
-    <p class="muted">将把附件上限与原因说明写入当前已配置的转发网关（并同步至互联网关）。请输入创世口令。</p>
-    <label class="field-label">创世口令</label>
-    <input id="gw-pass-input" class="cxk-input" type="password" placeholder="请输入创世口令">
+    <p class="muted">将把附件上限与原因说明写入当前已配置的转发网关（并同步至互联网关）。请输入当前后台密码。</p>
+    <label class="field-label">当前后台密码</label>
+    <input id="gw-pass-input" class="cxk-input" type="password" placeholder="请输入后台密码">
     <p id="gw-pass-msg" class="form-err"></p>
     <div class="btn-row">
       <button id="btn-gw-pass-ok" class="cxk-btn cxk-btn-primary cxk-btn-sm">确认保存</button>
+      <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 弹层：修改后台密码 ============ -->
+<div id="modal-admin-pass" class="cxk-modal-mask hidden">
+  <div class="cxk-modal">
+    <h3>修改后台密码</h3>
+    <p class="muted">修改后同步到所有已配置的网关（内存态，重启恢复启动配置）；下次进入后台须使用新密码。</p>
+    <p class="warn-box">密码至少 8 位，须同时包含大写字母、小写字母、数字和特殊字符。</p>
+    <label class="field-label">当前后台密码</label>
+    <input id="ap-old" class="cxk-input" type="password" placeholder="请输入当前密码">
+    <label class="field-label">新后台密码</label>
+    <input id="ap-new" class="cxk-input" type="password" placeholder="≥8 位，大小写+数字+特殊字符">
+    <label class="field-label">确认新后台密码</label>
+    <input id="ap-new2" class="cxk-input" type="password" placeholder="再次输入新密码">
+    <p id="ap-msg" class="form-err"></p>
+    <div class="btn-row">
+      <button id="btn-ap-ok" class="cxk-btn cxk-btn-primary cxk-btn-sm">确认修改</button>
       <button class="cxk-btn cxk-btn-ghost cxk-btn-sm modal-close">取消</button>
     </div>
   </div>

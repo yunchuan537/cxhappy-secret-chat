@@ -52,7 +52,7 @@ async function fetchT(url, opts = {}, ms = 5000) {
 }
 
 function spawnProc(cmd, args, env = {}) {
-  const p = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawn(cmd, args, { env: { ...process.env, REQUIRE_PASS_CHANGE: '0', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   procs.push(p);
   if (process.env.DEBUG) p.stdout.on('data', d => console.log('  [gw]', String(d).trim()));
   else p.stdout.resume(); // 即便不打印也要排空管道，避免子进程日志写满缓冲区后阻塞
@@ -822,6 +822,10 @@ async function main() {
   await K.send('Page.navigate', { url: FOUNDER_URL });
   await sleep(400);
   await ready(K);
+  await waitUntil(K, '!document.getElementById("view-founder").classList.contains("hidden")', 'K founder gate again', 40);
+  check('每次重新进入后台都必须再次输入后台密码',
+    await K.evaluate('!document.getElementById("view-founder").classList.contains("hidden") && document.getElementById("view-admin").classList.contains("hidden")'));
+  await K.evaluate(`document.getElementById("founder-pass").value=${JSON.stringify(FOUNDER_PASS)}; document.getElementById("btn-founder-create").click()`);
   await waitUntil(K, '!document.getElementById("view-admin").classList.contains("hidden") && document.getElementById("stat-users").textContent !== "--"', 'K founder console reenter', 80);
   await sleep(400);
   const founderCfgView = await K.evaluate('({shown:!document.getElementById("gw-founder-config").classList.contains("hidden"), info:document.getElementById("admin-gw-config").textContent, meInfo:document.getElementById("gw-limit-info").textContent})');

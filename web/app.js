@@ -116,7 +116,8 @@
     adminStats: null,
     adminTimer: null,
     statsTimer: null,
-    founderUnlocked: false, // 仅 /cxhappy 路径通过创世口令后为 true
+    founderUnlocked: false, // 仅 /cxhappy 路径通过后台密码后为 true
+    founderPassVerified: false, // 内存态：每次重新进入后台都必须重新输入密码
     founderGuest: false,    // 本机已有普通身份时，以访客控制台进入后台（不覆盖原身份）
     scan: { stream: null, timer: null, running: false }
   };
@@ -345,6 +346,24 @@
     S.founderGuest = false;
 
     if (FOUNDER_ROUTE) {
+      // 每次进入后台（含刷新/重开）都必须重新输入后台密码；校验态只保存在内存
+      if (!S.founderPassVerified) {
+        S.ident = null;
+        S.founderUnlocked = false;
+        $('founder-pass').value = '';
+        $('founder-msg').textContent = '';
+        $('founder-first-change').classList.add('hidden');
+        $('btn-founder-create').classList.remove('hidden');
+        $('btn-founder-create').textContent = '进入后台';
+        showView('founder');
+        checkFounderMustChange().then(need => {
+          if (!S.founderPassVerified && $('btn-founder-create')) {
+            $('btn-founder-create').textContent = need ? '下一步：设置新密码' : '进入后台';
+          }
+        }).catch(() => {});
+        $('founder-pass').focus();
+        return;
+      }
       // 创世者后台仅通过隐藏路径 /cxhappy 打开；口令校验在页面内完成（网关写配置另有服务端口令校验）
       if (isFounderIdent(ident)) {
         if (ident.id !== FOUNDER_ID) {
@@ -2312,8 +2331,16 @@
   }
 
   // ---- 版本号与升级记录（以网关 GET /version 为单一事实来源，取不到时回退本地） ----
-  const WEB_VERSION = 'v1.2.5';
+  const WEB_VERSION = 'v1.2.6';
   const WEB_CHANGELOG = [
+    {
+      version: 'v1.2.6', date: '2027-01-02', note: '后台密码安全加固 · 首次强制改密',
+      items: [
+        '每次进入 /cxhappy 后台都必须重新输入后台密码（解锁态仅存内存，刷新即失效）',
+        '后台控制台支持在线修改后台密码，同步到所有已配置网关（加盐 PBKDF2 哈希）',
+        '首次使用默认口令进入后台强制改密：≥8 位且同时包含大写字母、小写字母、数字和特殊字符'
+      ]
+    },
     {
       version: 'v1.2.5', date: '2027-01-02', note: '网关表格化管理 · 黑名单下移',
       items: [
@@ -2593,6 +2620,20 @@
     toast('网关地址已修改，正在重新连接');
   }
 
+  /** 后台密码验证通过且已完成首次改密后，进入后台控制台 */
+  async function enterFounderAfterAuth() {
+    S.founderPassVerified = true;
+    const ident = await DB.getKV('identity');
+    if (!ident) { await createIdentity(true); return; }
+    if (isFounderIdent(ident)) { await boot(); return; }
+    S.founderGuest = true;
+    S.founderUnlocked = true;
+    S.ident = null;
+    const st = await DB.getKV('settings');
+    S.settings = normalizeSettings(st);
+    openFounderConsole();
+  }
+
   /** 调整网关优先级（列表越靠前越优先），调整后立即按新顺序重选主用 */
   async function moveGateway(idx, delta) {
     const arr = S.settings.gateways;
@@ -2648,7 +2689,7 @@
     const reason = $('gw-reason').value.trim();
     const pass = $('gw-pass-input').value;
     if (!Number.isFinite(mb) || mb < 1 || mb > 200) { $('gw-pass-msg').textContent = '上限须为 1~200 MB'; return; }
-    if (!pass) { $('gw-pass-msg').textContent = '请输入创世口令'; return; }
+    if (!pass) { $('gw-pass-msg').textContent = '请输入当前后台密码'; return; }
     const urls = [...new Set(S.settings.gateways.map(statsUrl).filter(Boolean))];
     if (!urls.length) { $('gw-pass-msg').textContent = '请至少配置一个在线网关'; return; }
     // 并发 + 单网关超时：任一网关不可达（拒绝连接/丢包黑洞）都不会拖慢其余网关的状态刷新
@@ -3043,7 +3084,7 @@
     $('btn-create-id').onclick = () => createIdentity(false);
     $('btn-founder-create').onclick = async () => {
       const pass = $('founder-pass').value.trim();
-      if (!pass) { $('founder-msg').textContent = '请输入创世口令'; return; }
+      if (!pass) { $('founder-msg').textContent = '请输入后台密码'; return; }
       const btn = $('btn-founder-create');
       btn.disabled = true;
       btn.textContent = '校验中…';
@@ -3052,26 +3093,62 @@
       btn.disabled = false;
       btn.textContent = '进入后台';
       if (!ok) {
-        $('founder-msg').textContent = '创世口令不正确';
+        $('founder-msg').textContent = '后台密码不正确';
         return;
       }
       $('founder-msg').textContent = '';
-      const ident = await DB.getKV('identity');
-      if (!ident) {
-        // 干净浏览器：生成固定创世者身份 0000000000，并直接进入后台
-        await createIdentity(true);
+      let needChange = false;
+      try { needChange = await checkFounderMustChange(); } catch (_) {}
+      if (needChange) {
+        // 首次使用默认口令：强制修改为高强度新密码后才允许进入后台
+        $('founder-first-change').classList.remove('hidden');
+        btn.classList.add('hidden');
+        $('founder-new-pass').value = '';
+        $('founder-new-pass2').value = '';
+        $('founder-change-msg').textContent = '';
+        $('founder-new-pass').focus();
         return;
       }
-      if (isFounderIdent(ident)) { await boot(); return; }
-      // 本机已有普通身份：不覆盖原身份，以只保留后台控制台的访客模式进入
-      S.founderGuest = true;
-      S.founderUnlocked = true;
-      S.ident = null;
-      const st = await DB.getKV('settings');
-      S.settings = normalizeSettings(st);
-      openFounderConsole();
+      await enterFounderAfterAuth();
     };
     $('founder-pass').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-founder-create').click(); });
+    $('btn-founder-set-pass').onclick = async () => {
+      const oldPass = $('founder-pass').value.trim();
+      const np = $('founder-new-pass').value;
+      const np2 = $('founder-new-pass2').value;
+      if (!validAdminPass(np)) { $('founder-change-msg').textContent = '新密码' + ADMIN_PASS_RULE; return; }
+      if (np !== np2) { $('founder-change-msg').textContent = '两次输入的新密码不一致'; return; }
+      const btn = $('btn-founder-set-pass');
+      btn.disabled = true; btn.textContent = '保存中…';
+      const r = await submitAdminPassChange(oldPass, np);
+      btn.disabled = false; btn.textContent = '设置新密码并进入后台';
+      if (!r.ok) { $('founder-change-msg').textContent = '修改失败：' + (r.err || '无在线网关'); return; }
+      $('founder-change-msg').textContent = '';
+      toast('后台密码已修改' + (r.fail ? `（${r.ok} 个网关成功，${r.fail} 个未连通）` : '并同步到全部网关'));
+      await enterFounderAfterAuth();
+    };
+    $('founder-new-pass2').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-founder-set-pass').click(); });
+    $('btn-change-admin-pass').onclick = () => {
+      $('ap-old').value = ''; $('ap-new').value = ''; $('ap-new2').value = '';
+      $('ap-msg').textContent = '';
+      modal('modal-admin-pass', true);
+      $('ap-old').focus();
+    };
+    $('btn-ap-ok').onclick = async () => {
+      const oldPass = $('ap-old').value.trim();
+      const np = $('ap-new').value;
+      const np2 = $('ap-new2').value;
+      if (!validAdminPass(np)) { $('ap-msg').textContent = '新密码' + ADMIN_PASS_RULE; return; }
+      if (np !== np2) { $('ap-msg').textContent = '两次输入的新密码不一致'; return; }
+      const btn = $('btn-ap-ok');
+      btn.disabled = true; btn.textContent = '保存中…';
+      const r = await submitAdminPassChange(oldPass, np);
+      btn.disabled = false; btn.textContent = '确认修改';
+      if (!r.ok) { $('ap-msg').textContent = '修改失败：' + (r.err || '无在线网关'); return; }
+      modal('modal-admin-pass', false);
+      $('gw-pass-input').value = '';
+      toast('后台密码已修改' + (r.fail ? `（${r.ok} 个网关成功，${r.fail} 个未连通）` : '并同步到全部网关'));
+    };
     $('btn-requests').onclick = () => { renderRequests(); modal('modal-requests', true); };
     $('btn-admin-back').onclick = closeAdmin;
     $('btn-admin-refresh').onclick = () => { fetchGatewayStats(); renderAdmin(); };

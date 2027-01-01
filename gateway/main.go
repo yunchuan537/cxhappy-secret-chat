@@ -20,12 +20,15 @@
 //	LIMIT_REASON=...  限制原因说明（默认见 defaultLimitReason）
 //	ADMIN_PASS=...     创世者后台在线修改网关配置的口令（明文环境变量，覆盖内置哈希）
 //	ADMIN_PASS_HASH=... 创世口令的 PBKDF2 哈希（格式 pbkdf2$sha256$迭代数$盐$哈希，均为 Base64）
-//	                  不设置时使用下面 defaultAdminPassHash 内置哈希，源码中不保存口令明文
+//	                  不设置时使用下面 defaultAdminPassHash 内置哈希，源码中不保存口令明文；
+//	                  首次进入后台强制修改为「≥8 位 + 大小写字母 + 数字 + 特殊字符」的新口令
+//	REQUIRE_PASS_CHANGE=0  关闭首次强制改密（仅用于自动化测试/特殊部署）
 //	DEBUG=1           打印路由调试日志
 package main
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -42,8 +45,10 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // 默认原因说明（启动者可通过 LIMIT_REASON 或创世者后台在线修改）
@@ -102,6 +107,95 @@ func verifyPasswordHash(spec, input string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
+// 后台密码复杂度：至少 8 位，必须同时包含大写字母、小写字母、数字与特殊字符（仅 ASCII 可打印字符）
+func validAdminPass(p string) bool {
+	rs := []rune(p)
+	if len(rs) < 8 || len(rs) > 128 {
+		return false
+	}
+	var up, low, digit, sym bool
+	for _, r := range rs {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			up = true
+		case r >= 'a' && r <= 'z':
+			low = true
+		case r >= '0' && r <= '9':
+			digit = true
+		case r >= 33 && r <= 126 && !unicode.IsLetter(r) && !unicode.IsDigit(r):
+			sym = true
+		default:
+			return false
+		}
+	}
+	return up && low && digit && sym
+}
+
+// 生成加盐 PBKDF2-SHA256 哈希（口令明文不落盘、不入代码）
+func hashAdminPass(pass string) string {
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	dk := pbkdf2SHA256([]byte(pass), salt, 210000, 32)
+	return fmt.Sprintf("pbkdf2$sha256$210000$%s$%s",
+		base64.StdEncoding.EncodeToString(salt), base64.StdEncoding.EncodeToString(dk))
+}
+
+// 后台口令状态：仅存内存，在线修改后通过 GW_STATS 同步到互联网关；重启恢复启动配置
+type adminAuth struct {
+	mu         sync.RWMutex
+	hash       string
+	mustChange bool
+	changedAt  int64
+}
+
+func (a *adminAuth) verify(input string) bool {
+	a.mu.RLock()
+	h := a.hash
+	a.mu.RUnlock()
+	return verifyPasswordHash(h, input)
+}
+
+func (a *adminAuth) needChange() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.mustChange
+}
+
+func (a *adminAuth) snapshot() (string, bool, int64) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.hash, a.mustChange, a.changedAt
+}
+
+// change 校验旧口令与新口令复杂度，成功后原子替换哈希并解除强制改密标记
+func (a *adminAuth) change(oldPass, newPass string) (string, bool) {
+	if !validAdminPass(newPass) {
+		return "新密码至少 8 位，且必须同时包含大写字母、小写字母、数字和特殊字符", false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !verifyPasswordHash(a.hash, oldPass) {
+		return "当前后台密码不正确", false
+	}
+	a.hash = hashAdminPass(newPass)
+	a.mustChange = false
+	a.changedAt = time.Now().UnixMilli()
+	return "", true
+}
+
+func (a *adminAuth) syncFromPeer(hash string, mustChange bool, at int64) {
+	if hash == "" || !strings.HasPrefix(hash, "pbkdf2$") || at <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if at > a.changedAt {
+		a.hash = hash
+		a.mustChange = mustChange
+		a.changedAt = at
+	}
+}
+
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -135,14 +229,19 @@ func main() {
 	}
 	host := envOr("HOST", "0.0.0.0")
 	name := envOr("NAME", fmt.Sprintf("gw-%d", port))
-	// 创世口令：优先使用 ADMIN_PASS 明文环境变量，否则按内置/指定的 PBKDF2 哈希校验
+	// 后台口令：环境变量自定义时不强制改密；使用内置默认口令时首次进入后台必须修改
 	adminPass := strings.TrimSpace(os.Getenv("ADMIN_PASS"))
-	adminPassHash := envOr("ADMIN_PASS_HASH", defaultAdminPassHash)
-	verifyAdmin := func(input string) bool {
-		if adminPass != "" {
-			return subtle.ConstantTimeCompare([]byte(input), []byte(adminPass)) == 1
-		}
-		return verifyPasswordHash(adminPassHash, input)
+	adminPassHash := strings.TrimSpace(os.Getenv("ADMIN_PASS_HASH"))
+	customPass := adminPass != "" || adminPassHash != ""
+	if adminPass != "" {
+		adminPassHash = hashAdminPass(adminPass)
+	} else if adminPassHash == "" {
+		adminPassHash = defaultAdminPassHash
+	}
+	mustChangePass := !customPass && strings.TrimSpace(os.Getenv("REQUIRE_PASS_CHANGE")) != "0"
+	auth := &adminAuth{hash: adminPassHash, mustChange: mustChangePass}
+	if mustChangePass {
+		log.Printf("[%s] 后台使用默认口令：首次进入后台须修改为高强度新密码", name)
 	}
 	maxMB := 20
 	if v, err := strconv.Atoi(envOr("MAX_FILE_MB", "20")); err == nil {
@@ -166,6 +265,7 @@ func main() {
 	selfURL := envOr("PUBLIC_URL", fmt.Sprintf("ws://%s:%d", pubHost, port))
 
 	h := newHub(name, selfURL, peerURLs, maxMB, reason, debug)
+	h.auth = auth
 	h.loadStats()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +297,9 @@ func main() {
 			return
 		case "/config":
 			if r.Method == http.MethodGet {
-				writeJSON(w, http.StatusOK, h.publicConfig())
+				cfg := h.publicConfig()
+				cfg["mustChangePass"] = auth.needChange()
+				writeJSON(w, http.StatusOK, cfg)
 				return
 			}
 			if r.Method == http.MethodPost {
@@ -215,8 +317,20 @@ func main() {
 						return
 					}
 				}
-				if !verifyAdmin(str(body["pass"])) {
-					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "msg": "创世口令不正确"})
+				oldPass := str(body["pass"])
+				if !auth.verify(oldPass) {
+					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "msg": "后台密码不正确"})
+					return
+				}
+				if newPass := str(body["newPass"]); newPass != "" {
+					if msg, ok := auth.change(oldPass, newPass); !ok {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "msg": msg})
+						return
+					}
+					h.broadcastStats()
+					cfg := h.publicConfig()
+					cfg["passChanged"] = true
+					writeJSON(w, http.StatusOK, cfg)
 					return
 				}
 				_, hasMB := body["maxFileMB"]
@@ -224,6 +338,10 @@ func main() {
 				// 仅携带口令、不含配置项的请求只做口令校验（供网页版 /cxhappy 验证），不修改任何状态
 				if !hasMB && !hasReason {
 					writeJSON(w, http.StatusOK, h.publicConfig())
+					return
+				}
+				if auth.needChange() {
+					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "msg": "首次进入后台必须先修改后台密码"})
 					return
 				}
 				var mb int

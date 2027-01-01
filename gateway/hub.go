@@ -168,16 +168,19 @@ type meta struct {
 }
 
 type peerReport struct {
-	Gw           string   `json:"gw"`
-	SelfUrl      string   `json:"selfUrl"`
-	SelfUsage    int      `json:"selfUsage"`
-	OnlineHashes []string `json:"onlineHashes"`
-	PeerCount    int      `json:"peerCount"`
-	MaxFileMB    int      `json:"maxFileMB"`
-	LimitReason  string   `json:"limitReason"`
-	ConfigAt     int64    `json:"configAt"`
-	Ts           int64    `json:"ts"`
-	at           time.Time
+	Gw             string   `json:"gw"`
+	SelfUrl        string   `json:"selfUrl"`
+	SelfUsage      int      `json:"selfUsage"`
+	OnlineHashes   []string `json:"onlineHashes"`
+	PeerCount      int      `json:"peerCount"`
+	MaxFileMB      int      `json:"maxFileMB"`
+	LimitReason    string   `json:"limitReason"`
+	AdminHash      string   `json:"adminHash"`
+	MustChange     bool     `json:"mustChangePass"`
+	AdminChangedAt int64    `json:"adminChangedAt"`
+	ConfigAt       int64    `json:"configAt"`
+	Ts             int64    `json:"ts"`
+	at             time.Time
 }
 
 type hub struct {
@@ -185,6 +188,7 @@ type hub struct {
 	selfURL  string
 	peerURLs []string
 	cfg      *configState
+	auth     *adminAuth
 	debug    bool
 
 	mu       sync.RWMutex
@@ -477,15 +481,18 @@ func (h *hub) handleUserHash(hsh string, from *wsConn) {
 
 func (h *hub) handlePeerStats(pkt map[string]any) {
 	r := &peerReport{
-		Gw:          str(pkt["gw"]),
-		SelfUrl:     str(pkt["selfUrl"]),
-		SelfUsage:   numInt(pkt["selfUsage"]),
-		PeerCount:   numInt(pkt["peerCount"]),
-		MaxFileMB:   numInt(pkt["maxFileMB"]),
-		LimitReason: str(pkt["limitReason"]),
-		ConfigAt:    numInt64(pkt["configAt"]),
-		Ts:          numInt64(pkt["ts"]),
-		at:          time.Now(),
+		Gw:             str(pkt["gw"]),
+		SelfUrl:        str(pkt["selfUrl"]),
+		SelfUsage:      numInt(pkt["selfUsage"]),
+		PeerCount:      numInt(pkt["peerCount"]),
+		MaxFileMB:      numInt(pkt["maxFileMB"]),
+		LimitReason:    str(pkt["limitReason"]),
+		AdminHash:      str(pkt["adminHash"]),
+		MustChange:     pkt["mustChangePass"] == true,
+		AdminChangedAt: numInt64(pkt["adminChangedAt"]),
+		ConfigAt:       numInt64(pkt["configAt"]),
+		Ts:             numInt64(pkt["ts"]),
+		at:             time.Now(),
 	}
 	if arr, ok := pkt["onlineHashes"].([]any); ok {
 		for _, v := range arr {
@@ -501,6 +508,9 @@ func (h *hub) handlePeerStats(pkt map[string]any) {
 	h.reports[r.Gw] = r
 	h.mu.Unlock()
 	h.cfg.syncFromPeer(r.MaxFileMB, r.LimitReason, r.ConfigAt)
+	if h.auth != nil && r.AdminHash != "" {
+		h.auth.syncFromPeer(r.AdminHash, r.MustChange, r.AdminChangedAt)
+	}
 }
 
 // ---------- 统计聚合（仅计数与 ID 摘要，不落盘、不含明文与消息内容） ----------
@@ -630,10 +640,15 @@ func (h *hub) broadcastStats() {
 	}
 	peerN := len(h.outPeers) + len(h.inPeers)
 	h.mu.RUnlock()
+	adminHash, mustChange, adminAt := "", true, int64(0)
+	if h.auth != nil {
+		adminHash, mustChange, adminAt = h.auth.snapshot()
+	}
 	h.broadcastPeer(map[string]any{
 		"t": "GW_STATS", "gw": h.name, "selfUrl": h.selfURL,
 		"selfUsage": h.msgForward.Load(), "onlineHashes": hashes,
 		"peerCount": peerN, "maxFileMB": maxMB, "limitReason": reason,
+		"adminHash": adminHash, "mustChangePass": mustChange, "adminChangedAt": adminAt,
 		"configAt": at, "ts": time.Now().UnixMilli(),
 	}, nil)
 }

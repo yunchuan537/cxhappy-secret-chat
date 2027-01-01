@@ -95,9 +95,9 @@ cd ../web && PORT=38601 HOST=0.0.0.0 node server.mjs
 
 打开 <http://127.0.0.1:38601/>：网页版默认网关 = 与页面同主机 + `38602`（可用 `?gw=ws://...` 多次追加覆盖，自建多网关时使用）。
 
-创世者后台不在公开界面放任何入口，请直接访问隐藏地址 <http://127.0.0.1:38601/cxhappy>（线上为 <http://183.129.231.254:38601/cxhappy>），输入创世口令后进入统计与启动者网关配置。
+创世者后台不在公开界面放任何入口，请直接访问隐藏地址 <http://127.0.0.1:38601/cxhappy>（线上为 <http://183.129.231.254:38601/cxhappy>），**每次进入都需输入后台密码**，通过后进入统计与启动者网关配置。
 
-> 创世口令只以加盐 PBKDF2 哈希（21 万次迭代）保存在 `web/app.js` 与 `gateway/main.go` 中，仓库内没有明文。修改口令：`node tools/passhash.mjs "新口令"` 生成 `pbkdf2$sha256$...` 字符串并替换对应常量；生产部署更推荐用 `ADMIN_PASS` 环境变量覆盖网关口令（`/cxhappy` 会优先让网关校验，只改网关也能生效）。
+> 内置默认口令只以加盐 PBKDF2 哈希（21 万次迭代）保存在 `web/app.js` 与 `gateway/main.go` 中，仓库内没有明文；**首次进入后台强制修改为高强度新密码**（至少 8 位，须同时含大写字母、小写字母、数字与特殊字符）。后台控制台可随时点「修改后台密码」更换，新哈希保存在运行中的网关内存并经 `GW_STATS` 同步互联网关（重启恢复启动配置）。生产部署也可用 `ADMIN_PASS` / `ADMIN_PASS_HASH` 环境变量设定初始口令（此时不强制首次改密）；离线兜底哈希变化由 `node tools/passhash.mjs "新口令"` 生成并替换 `web/app.js` 中的常量。
 
 ---
 
@@ -149,8 +149,8 @@ curl http://183.129.231.254:38602/health   # 网关健康检查
 | --- | --- |
 | `GET /health` | 在线用户数、互联对端数、转发计数、当前上限配置、`storage: memory-only` |
 | `GET /stats` | 聚合统计：累计用户数、历史转发消息数、在线用户/网关数、Top5 网关、当前生效的上限配置 |
-| `GET /config` | 当前上限配置 `{maxFileMB, maxClientMB, limitReason, gateway}` |
-| `POST /config` | 创世者修改上限与原因说明，body `{pass, maxFileMB, limitReason}`；只带 `{pass}` 时仅校验口令不修改配置；口令按 `ADMIN_PASS` / `ADMIN_PASS_HASH` 校验 |
+| `GET /config` | 当前上限配置 `{maxFileMB, maxClientMB, limitReason, gateway, mustChangePass}` |
+| `POST /config` | `{pass, maxFileMB, limitReason}` 修改上限与原因说明；`{pass, newPass}` 在线修改后台密码（≥8 位 + 大小写 + 数字 + 特殊字符，返回 `passChanged: true`）；只带 `{pass}` 时仅校验口令；仍使用默认口令时禁止改配置，须先改密 |
 
 ---
 
@@ -165,8 +165,9 @@ curl http://183.129.231.254:38602/health   # 网关健康检查
 | `PUBLIC_URL` | `ws://<HOST>:<PORT>` | 对外公布的地址（`HOST=0.0.0.0` 时用于 Top5 推荐与展示，请设为公网地址） |
 | `MAX_FILE_MB` | `20` | 单文件/图片/视频上限（1~200 MB；客户端硬上限恒为 200MB） |
 | `LIMIT_REASON` | 见第一节「超限时如实展示」文案 | 超出上限时向用户展示的说明，可在线修改 |
-| `ADMIN_PASS` | 空（使用内置哈希） | 创世者网关配置口令（明文环境变量，优先级最高）；留空时按 `ADMIN_PASS_HASH` 校验 |
-| `ADMIN_PASS_HASH` | 内置 PBKDF2 哈希 | 创世口令哈希，格式 `pbkdf2$sha256$迭代数$盐Base64$哈希Base64`；代码中不含明文口令 |
+| `ADMIN_PASS` | 空（使用内置哈希） | 后台初始密码（明文环境变量，优先级最高）；设定后跳过首次强制改密，仍可在后台随时在线修改 |
+| `ADMIN_PASS_HASH` | 内置 PBKDF2 哈希 | 后台初始密码哈希，格式 `pbkdf2$sha256$迭代数$盐Base64$哈希Base64`；设定后跳过首次强制改密 |
+| `REQUIRE_PASS_CHANGE` | 空（强制） | 设为 `0` 可关闭「首次使用默认口令必须改密」（仅用于自动化测试/特殊部署） |
 | `DEBUG` | 空 | 非空时打印路由调试日志（只含包头与跳数，不含消息内容） |
 
 - 修改上限/原因后，经 `GW_STATS` 自动同步到全部互联网关；客户端通过 `WELCOME` 与 `/stats` 感知最新配置。

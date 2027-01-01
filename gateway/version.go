@@ -4,7 +4,7 @@ package main
 // 随网关一起分发，客户端通过 GET /version 获取（作为网关的一部分，单一事实来源）。
 
 const (
-	appVersion  = "v1.2.5"
+	appVersion  = "v1.2.6"
 	appName     = "创想.密聊 · 创想happy 第 001 款"
 	releaseDate = "2027-01-01"
 )
@@ -17,6 +17,16 @@ type changeLogEntry struct {
 }
 
 var changeLog = []changeLogEntry{
+	{
+		Version: "v1.2.6",
+		Date:    "2027-01-02",
+		Note:    "后台密码安全加固 · 首次强制改密",
+		Items: []string{
+			"每次进入 /cxhappy 后台都必须重新输入后台密码（解锁态仅存内存，刷新即失效）",
+			"支持在线修改后台密码：POST /config 传 {pass, newPass}，以加盐 PBKDF2 哈希保存在网关内存并通过 GW_STATS 同步互联网关",
+			"首次使用内置默认口令进入后台强制修改密码：≥8 位且同时包含大写字母、小写字母、数字与特殊字符，改密前禁止改配置；环境变量自定义口令不强制",
+		},
+	},
 	{
 		Version: "v1.2.5",
 		Date:    "2027-01-02",
