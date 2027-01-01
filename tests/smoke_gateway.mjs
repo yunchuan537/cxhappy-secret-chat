@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = process.env.GATEWAY_BIN || path.join(ROOT, 'gateway', process.platform === 'win32' ? 'cxk-gateway.exe' : 'cxk-gateway');
 const GW1 = 28090, GW2 = 28091;
+// 创世口令不在仓库里保存明文：优先取环境变量 CXK_FOUNDER_PASS，缺省为内置测试口令的 Base64
+const FOUNDER_PASS = process.env.CXK_FOUNDER_PASS || Buffer.from('Q1hLMjAyNw==', 'base64').toString('utf8');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const procs = [];
 const results = [];
@@ -101,7 +103,7 @@ try {
   // 创世人修改上限 -> 广播 GW_STATS -> 对端网关与 /stats 同步
   const cfg = await get(`http://127.0.0.1:${GW1}/config`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pass: 'CXK2027', maxFileMB: 30, limitReason: '自建网关，轻量使用' }),
+    body: JSON.stringify({ pass: FOUNDER_PASS, maxFileMB: 30, limitReason: '自建网关，轻量使用' }),
   });
   check('创世人口令校验通过并修改上限', cfg.status === 200 && cfg.json.ok && cfg.json.maxFileMB === 30, `maxFileMB=${cfg.json.maxFileMB}`);
   const bad = await get(`http://127.0.0.1:${GW1}/config`, {

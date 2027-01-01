@@ -11,7 +11,54 @@
   const PRESENCE_TTL = 12000;          // 最近一次收到对方数据包的有效期
   const PROBE_TIMEOUT = 4000;          // 主动探测无回应即判定离线
   const FOUNDER_ID = '00000000';
-  const FOUNDER_PASS = 'CXK2027';
+  // 创世口令不保存明文：仅保存加盐 PBKDF2-SHA256 哈希（pbkdf2$sha256$迭代$盐$哈希）。
+  // 校验时先请求网关做权威判断（服务端持有 ADMIN_PASS / 哈希），全部网关不可达时才回退到本地哈希比对。
+  const FOUNDER_PASS_HASH = 'pbkdf2$sha256$210000$KgqOfBt8+ViFJOpObYkfwg==$6OjlFxo7T61SoVGdF2zG/PBz3hKvdqH+Lq5L9bfp1Fo=';
+  function ctEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+    return diff === 0;
+  }
+
+  // 本地哈希校验（仅在全部网关不可达时作为回退）
+  async function verifyFounderHash(pass) {
+    try {
+      const parts = FOUNDER_PASS_HASH.split('$');
+      if (parts.length !== 5 || parts[0] !== 'pbkdf2' || parts[1] !== 'sha256') return false;
+      const iter = Number(parts[2]);
+      const salt = C.unb64(parts[3]);
+      const want = C.unb64(parts[4]);
+      const key = await crypto.subtle.importKey('raw', C.utf8(pass), 'PBKDF2', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, key, want.length * 8
+      );
+      return ctEqual(new Uint8Array(bits), want);
+    } catch (_) { return false; }
+  }
+
+  // 校验创世口令：网关可达时由网关校验（支持服务端 ADMIN_PASS 覆盖），否则回退本地哈希
+  async function verifyFounderPass(pass) {
+    if (!pass) return false;
+    const list = (S.settings && Array.isArray(S.settings.gateways) && S.settings.gateways.length)
+      ? S.settings.gateways : defaultGateways();
+    const urls = [...new Set(list.map(statsUrl).filter(Boolean))];
+    const rs = await Promise.all(urls.map(async base => {
+      try {
+        const r = await fetch(base.replace(/\/stats$/, '/config'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pass }),
+          signal: AbortSignal.timeout(3000)
+        });
+        return r.ok;
+      } catch (_) { return null; }
+    }));
+    if (rs.some(x => x === true)) return true;
+    if (rs.some(x => x === false)) return false;
+    return verifyFounderHash(pass);
+  }
+
   // 创始人入口不展示在公开页面，只能通过隐藏地址 /cxhappy（或 #cxhappy）进入
   const FOUNDER_ROUTE = (() => {
     const p = location.pathname.replace(/\/+$/, '');
@@ -1603,7 +1650,15 @@
     $('btn-create-id').onclick = () => createIdentity(false);
     $('btn-founder-create').onclick = async () => {
       const pass = $('founder-pass').value.trim();
-      if (pass !== FOUNDER_PASS) {
+      if (!pass) { $('founder-msg').textContent = '请输入创世口令'; return; }
+      const btn = $('btn-founder-create');
+      btn.disabled = true;
+      btn.textContent = '校验中…';
+      let ok = false;
+      try { ok = await verifyFounderPass(pass); } catch (_) { ok = false; }
+      btn.disabled = false;
+      btn.textContent = '进入后台';
+      if (!ok) {
         $('founder-msg').textContent = '创世口令不正确';
         return;
       }

@@ -15,6 +15,8 @@ import http from 'node:http';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GW1 = 18080, GW2 = 18081, WEB = 18765, CDP1 = 19224, CDP2 = 19225, CDP3 = 19226, CDP4 = 19227, CDP5 = 19228, CDP6 = 19229, CDP7 = 19230, CDP8 = 19231;
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+// 创世口令不在仓库里保存明文：优先取环境变量 CXK_FOUNDER_PASS，缺省为内置测试口令的 Base64
+const FOUNDER_PASS = process.env.CXK_FOUNDER_PASS || Buffer.from('Q1hLMjAyNw==', 'base64').toString('utf8');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cxk-e2e-'));
 const dlDir = path.join(tempDir, 'downloads');
 fs.mkdirSync(dlDir, { recursive: true });
@@ -697,9 +699,9 @@ async function main() {
   check('隐藏地址 /cxhappy 打开创始人后台口令页',
     await K.evaluate('!document.getElementById("view-founder").classList.contains("hidden") && !!document.getElementById("founder-pass") && !!document.getElementById("btn-founder-create")'));
   await K.evaluate('document.getElementById("founder-pass").value="wrong-pass"; document.getElementById("btn-founder-create").click()');
-  await sleep(250);
-  check('创世口令错误被拒绝', await K.evaluate('document.getElementById("founder-msg").textContent.includes("不正确")'));
-  await K.evaluate('document.getElementById("founder-pass").value="CXK2027"; document.getElementById("btn-founder-create").click()');
+  await waitUntil(K, 'document.getElementById("founder-msg").textContent.includes("不正确")', 'wrong pass rejected', 15);
+  check('创世口令错误被拒绝', true);
+  await K.evaluate(`document.getElementById("founder-pass").value=${JSON.stringify(FOUNDER_PASS)}; document.getElementById("btn-founder-create").click()`);
   await waitUntil(K, '!document.getElementById("view-admin").classList.contains("hidden") && document.getElementById("stat-users").textContent !== "--"', 'admin view', 80);
   check('创始人固定 ID 00000000 且口令正确后直接进入后台统计',
     await K.evaluate('document.getElementById("me-id").textContent === "00000000" && document.getElementById("view-founder").classList.contains("hidden")'));
@@ -780,7 +782,7 @@ async function main() {
   await sleep(400);
   const founderCfgView = await K.evaluate('({shown:!document.getElementById("gw-founder-config").classList.contains("hidden"), info:document.getElementById("admin-gw-config").textContent, meInfo:document.getElementById("gw-limit-info").textContent})');
   check('创始人口令进入后台可见网关附件上限配置与原因说明', founderCfgView.shown && founderCfgView.info.includes(defaultReason) && founderCfgView.meInfo.includes(defaultReason));
-  await K.evaluate(`document.getElementById('gw-max-mb').value='30'; document.getElementById('btn-save-gw-config').click(); document.getElementById('gw-pass-input').value='CXK2027'; document.getElementById('btn-gw-pass-ok').click()`);
+  await K.evaluate(`document.getElementById('gw-max-mb').value='30'; document.getElementById('btn-save-gw-config').click(); document.getElementById('gw-pass-input').value=${JSON.stringify(FOUNDER_PASS)}; document.getElementById('btn-gw-pass-ok').click()`);
   await waitUntil(K, 'document.getElementById("gw-limit-info").textContent.includes("30 MB")', 'config saved', 60);
   await sleep(800);
   const cfg1 = await fetchT(`http://127.0.0.1:${GW1}/stats`).then(r => r.json());

@@ -18,11 +18,18 @@
 //	PUBLIC_URL=ws://183.129.231.254:38602  对外公布地址（用于 Top5 网关推荐/统计展示）
 //	MAX_FILE_MB=20    单文件/图片/视频上限（MB，1~200；客户端硬上限 200MB）
 //	LIMIT_REASON=...  限制原因说明（默认见 defaultLimitReason）
-//	ADMIN_PASS=CXK2027 创世人后台在线修改网关配置的口令
+//	ADMIN_PASS=...     创世人后台在线修改网关配置的口令（明文环境变量，覆盖内置哈希）
+//	ADMIN_PASS_HASH=... 创世口令的 PBKDF2 哈希（格式 pbkdf2$sha256$迭代数$盐$哈希，均为 Base64）
+//	                  不设置时使用下面 defaultAdminPassHash 内置哈希，源码中不保存口令明文
 //	DEBUG=1           打印路由调试日志
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +48,59 @@ import (
 
 // 默认原因说明（启动者可通过 LIMIT_REASON 或创世人后台在线修改）
 const defaultLimitReason = "由于作者资金有限，网关无法承载大流量数据传输，欢迎打赏，或部署私有化网关，私有网关仅限内部沟通，如果能够开放出去给世界使用，则表示莫大欢迎，宣扬我为人人、人人为我的，共建、共享开源精神"
+
+// 创世口令的加盐 PBKDF2-SHA256 哈希（口令明文不落代码；可用 ADMIN_PASS 或 ADMIN_PASS_HASH 覆盖）
+const defaultAdminPassHash = "pbkdf2$sha256$210000$KgqOfBt8+ViFJOpObYkfwg==$6OjlFxo7T61SoVGdF2zG/PBz3hKvdqH+Lq5L9bfp1Fo="
+
+// PBKDF2-HMAC-SHA256（RFC 8018），仅用标准库实现以保持 Go 1.22 兼容
+func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
+	prf := hmac.New(sha256.New, password)
+	hLen := prf.Size()
+	blocks := (keyLen + hLen - 1) / hLen
+	dk := make([]byte, 0, blocks*hLen)
+	idx := make([]byte, 4)
+	for b := 1; b <= blocks; b++ {
+		prf.Reset()
+		prf.Write(salt)
+		binary.BigEndian.PutUint32(idx, uint32(b))
+		prf.Write(idx)
+		u := prf.Sum(nil)
+		t := make([]byte, len(u))
+		copy(t, u)
+		for i := 1; i < iter; i++ {
+			prf.Reset()
+			prf.Write(u)
+			u = prf.Sum(u[:0])
+			for j := range t {
+				t[j] ^= u[j]
+			}
+		}
+		dk = append(dk, t...)
+	}
+	return dk[:keyLen]
+}
+
+// 按 pbkdf2$sha256$<迭代数>$<盐Base64>$<派生哈希Base64> 校验口令，使用常量时间比较
+func verifyPasswordHash(spec, input string) bool {
+	parts := strings.Split(spec, "$")
+	if len(parts) != 5 || parts[0] != "pbkdf2" || parts[1] != "sha256" {
+		return false
+	}
+	iter, err := strconv.Atoi(parts[2])
+	if err != nil || iter < 1 || iter > 10000000 {
+		return false
+	}
+	salt, err := base64.StdEncoding.DecodeString(parts[3])
+	if err != nil || len(salt) == 0 {
+		return false
+	}
+	want, err := base64.StdEncoding.DecodeString(parts[4])
+	if err != nil || len(want) == 0 || len(want) > 128 {
+		return false
+	}
+	got := pbkdf2SHA256([]byte(input), salt, iter, len(want))
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -65,7 +125,15 @@ func main() {
 	}
 	host := envOr("HOST", "0.0.0.0")
 	name := envOr("NAME", fmt.Sprintf("gw-%d", port))
-	adminPass := envOr("ADMIN_PASS", "CXK2027")
+	// 创世口令：优先使用 ADMIN_PASS 明文环境变量，否则按内置/指定的 PBKDF2 哈希校验
+	adminPass := strings.TrimSpace(os.Getenv("ADMIN_PASS"))
+	adminPassHash := envOr("ADMIN_PASS_HASH", defaultAdminPassHash)
+	verifyAdmin := func(input string) bool {
+		if adminPass != "" {
+			return subtle.ConstantTimeCompare([]byte(input), []byte(adminPass)) == 1
+		}
+		return verifyPasswordHash(adminPassHash, input)
+	}
 	maxMB := 20
 	if v, err := strconv.Atoi(envOr("MAX_FILE_MB", "20")); err == nil {
 		maxMB = v
@@ -133,12 +201,17 @@ func main() {
 						return
 					}
 				}
-				if str(body["pass"]) != adminPass {
+				if !verifyAdmin(str(body["pass"])) {
 					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "msg": "创世口令不正确"})
 					return
 				}
 				_, hasMB := body["maxFileMB"]
 				_, hasReason := body["limitReason"]
+				// 仅携带口令、不含配置项的请求只做口令校验（供网页版 /cxhappy 验证），不修改任何状态
+				if !hasMB && !hasReason {
+					writeJSON(w, http.StatusOK, h.publicConfig())
+					return
+				}
 				var mb int
 				if hasMB {
 					f, ok := toFloat(body["maxFileMB"])

@@ -292,7 +292,7 @@
           <label class="field-label">限制原因说明（向发送方展示）</label>
           <textarea id="gw-reason" class="cxk-textarea" rows="3"></textarea>
           <button id="btn-save-gw-config" class="cxk-btn cxk-btn-primary cxk-btn-sm">保存到网关并同步互联网关</button>
-          <p class="muted small">此配置保存在运行中的网关内存，重启网关可恢复为启动环境变量设定；创世口令默认 CXK2027（可用 ADMIN_PASS 修改）。</p>
+          <p class="muted small">此配置保存在运行中的网关内存，重启网关可恢复为启动环境变量设定；创世口令以加盐 PBKDF2 哈希形式保存在代码中（可用 ADMIN_PASS 环境变量覆盖）。</p>
         </div>
       </div>
       <p class="muted small">统计仅含计数与用户 ID 摘要；网关仍零落盘、不存储任何消息内容。</p>
@@ -456,7 +456,7 @@
     <h3>创世人网关配置</h3>
     <p class="muted">将把附件上限与原因说明写入当前已配置的转发网关（并同步至互联网关）。请输入创世口令。</p>
     <label class="field-label">创世口令</label>
-    <input id="gw-pass-input" class="cxk-input" type="password" placeholder="默认 CXK2027">
+    <input id="gw-pass-input" class="cxk-input" type="password" placeholder="请输入创世口令">
     <p id="gw-pass-msg" class="form-err"></p>
     <div class="btn-row">
       <button id="btn-gw-pass-ok" class="cxk-btn cxk-btn-primary cxk-btn-sm">确认保存</button>
